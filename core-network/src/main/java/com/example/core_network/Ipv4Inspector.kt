@@ -3,7 +3,7 @@ package com.example.core_network
 data class Ipv4HeaderInfo(
     val version: Int,
     val headerLengthBytes: Int,
-    val totalLenghtBytes: Int,
+    val totalLengthBytes: Int,
     val protocol: Int,
     val sourceIp: String,
     val destinationIp: String
@@ -31,13 +31,13 @@ object Ipv4Inspector{
 
         val protocol = rawPacket[9].toInt() and 0xFF
 
-        val sourceIp = extractIpString(rawPacket, offset = 12)
-        val destinationIp = extractIpString (rawPacket, offset = 16)
+        val sourceIp = ipByteToString(rawPacket, offset = 12)
+        val destinationIp = ipByteToString (rawPacket, offset = 16)
 
         return Ipv4HeaderInfo(
             version = version,
             headerLengthBytes = headerLength,
-            totalLenghtBytes = totalLenght,
+            totalLengthBytes = totalLenght,
             protocol = protocol,
             sourceIp = sourceIp,
             destinationIp = destinationIp
@@ -45,7 +45,7 @@ object Ipv4Inspector{
 
     }
 
-    private fun extractIpString(packet: ByteArray, offset: Int): String {
+    fun ipByteToString(packet: ByteArray, offset: Int): String {
 
         val b1 = packet[offset].toInt() and 0xff
         val b2 = packet[offset + 1].toInt() and 0xff

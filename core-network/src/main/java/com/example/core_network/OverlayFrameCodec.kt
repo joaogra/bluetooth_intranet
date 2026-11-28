@@ -1,9 +1,11 @@
 package com.example.core_network
 
+
+// Tipo de quadro que vai trafegar na rede
 enum class FrameType(val code: Byte) {
-    IPV4_DATA(0x01),
-    HANDSHAKE_REQ(0x02),
-    HANDSHAKE_ACK(0x03);
+    IPV4_DATA(0x01), // Pacote com dados
+    HANDSHAKE_REQ(0x02), // Cliente que acabou de chegar pedindo ip
+    HANDSHAKE_ACK(0x03); // Gateway Respondendo com o ip
 
     companion object {
         fun fromCode(code: Byte): FrameType? {
@@ -13,6 +15,7 @@ enum class FrameType(val code: Byte) {
 
 }
 
+// Formato do frame
 data class OverlayFrame(
     val type: FrameType,
     val sourceVirtualIp: String,
@@ -37,9 +40,10 @@ data class OverlayFrame(
     }
 }
 
+//Classe que empacote e desempacota os quadros da Rede
 object OverlayFrameCodec {
 
-    const val HEADER_SIZE = 9
+    const val HEADER_SIZE = 9 // 1B TIpo + 4B origem + 4B destino
 
     fun encode (frame: OverlayFrame): ByteArray {
 

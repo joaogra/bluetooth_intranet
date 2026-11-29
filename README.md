@@ -19,7 +19,7 @@ O projeto é dividido em módulos independentes conectados por interfaces em `:c
 
 ## 📋 Roteiro de Implementação por Integrante
 
-### 👤 Integrante 1 — Interface Virtual e UI (`:feature-vpn-ui`)
+### 👤 Integrante 1 — Interface Virtual e UI (`:feature-vpn-ui`) -> Pedro José
 **Objetivo:** Capturar o tráfego IPv4 do sistema operacional Android e exibir o status da rede.
 
 - [ ] **Etapa 1 (Permissões e UI Base):** Criar a tela principal em Jetpack Compose com seletor de modo (*Cliente* vs. *Gateway*), botão de ativar/desativar rede e solicitação de permissão `VpnService.prepare()`.
@@ -29,7 +29,7 @@ O projeto é dividido em módulos independentes conectados por interfaces em `:c
 
 ---
 
-### 👤 Integrante 2 — Protocolo e Encaminhamento Estrela (`:core-network`)
+### 👤 Integrante 2 — Protocolo e Encaminhamento Estrela (`:core-network`) -> João Granatto
 **Objetivo:** Gerenciar a sub-rede virtual (`10.0.0.0/24`), encapsular pacotes e direcionar o tráfego.
 
 - [ ] **Etapa 1 (Codec de Quadros):** Criar o serializador/desserializador do cabeçalho próprio (`[Tipo: 1B] [IP_Origem: 4B] [IP_Destino: 4B] [Payload IPv4]`).

@@ -7,27 +7,24 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 
 /**
- * Centraliza QUAIS permissões de Bluetooth o app precisa e se elas já foram
- * concedidas.
+ * Permissões de Bluetooth que o app precisa pedir em tempo de execução.
  *
- * Este módulo NÃO mostra o pop-up de permissão: pedir permissão exige uma
- * Activity (uma tela), e telas são responsabilidade do :feature-vpn-ui / :app.
- * Quem fizer a tela usa [required] para saber o que pedir.
+ * Este módulo não mostra o pop-up de permissão, porque isso exige uma Activity.
+ * A tela deve pedir [required] (ex: com `ActivityResultContracts.RequestMultiplePermissions`)
+ * antes de usar [BluetoothDiscovery] ou [BluetoothStarTransport].
  *
- * `object` em Kotlin = uma classe com uma única instância (singleton).
- * Usa-se direto pelo nome: `BluetoothPermissions.hasAll(context)`.
+ * Uso:
+ * ```
+ * val faltando = BluetoothPermissions.missing(context)
+ * if (faltando.isNotEmpty()) launcher.launch(faltando.toTypedArray())
+ * ```
  */
 object BluetoothPermissions {
 
     /**
-     * Lista de permissões que precisam ser pedidas ao usuário em tempo de execução.
-     *
-     * - Android 12+ (API 31, código "S"): BLUETOOTH_CONNECT e BLUETOOTH_SCAN.
-     * - Android 11 ou inferior: nenhuma. As permissões antigas são concedidas
-     *   na instalação, então a lista fica vazia.
-     *
-     * Em Kotlin, `if` é uma EXPRESSÃO: ele devolve um valor, que vai direto
-     * para a variável. (Não existe o operador ternário `a ? b : c` do Java.)
+     * Permissões a pedir ao usuário.
+     * - Android 12+ (API 31): BLUETOOTH_CONNECT e BLUETOOTH_SCAN.
+     * - Android 11 ou inferior: nenhuma (as permissões antigas são concedidas na instalação).
      */
     val required: Array<String> =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -39,10 +36,8 @@ object BluetoothPermissions {
             emptyArray()
         }
 
-    /** Retorna as permissões de [required] que o usuário ainda NÃO concedeu. */
+    /** Permissões de [required] que ainda não foram concedidas. */
     fun missing(context: Context): List<String> =
-        // `filter { ... }` percorre a lista e mantém só os itens em que o bloco
-        // devolve true. `it` é o nome automático do item atual dentro do bloco.
         required.filter { permission ->
             ContextCompat.checkSelfPermission(context, permission) !=
                 PackageManager.PERMISSION_GRANTED

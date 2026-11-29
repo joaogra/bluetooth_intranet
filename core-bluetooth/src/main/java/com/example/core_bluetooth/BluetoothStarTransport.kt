@@ -22,23 +22,30 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Implementação REAL do contrato [StarBluetoothTransport]. É esta classe que
- * o :app entrega ao módulo do João (:core-network).
+ * Implementação de [StarBluetoothTransport] sobre Bluetooth Clássico (RFCOMM).
+ * É o objeto que o :app entrega ao StarRouterEngine do :core-network.
  *
- * Junta tudo das etapas anteriores:
- *   Etapa 2 (RfcommServer/Client) -> abre os enlaces
- *   Etapa 3 (FrameReader/Writer)  -> separa os quadros
- *   Etapa 4 (Handshake + pool)    -> dá um IP para cada enlace
+ * Mantém uma tabela "IP virtual -> enlace" (papel semelhante ao ARP na Ethernet):
+ * - Gateway: uma entrada por cliente ("10.0.0.2" -> enlace do cliente A, ...).
+ * - Cliente: uma única entrada ("10.0.0.1" -> enlace do Gateway).
  *
- * O resultado é uma TABELA "IP virtual -> enlace", parecida com a tabela ARP
- * de uma rede Ethernet (que liga IP -> MAC). Quando o João pede "envie para
- * 10.0.0.3", olhamos a tabela e sabemos em qual socket escrever.
+ * Uso no Gateway:
+ * ```
+ * val transport = BluetoothStarTransport(context, scope)
+ * transport.startAsGateway()
+ * ```
  *
- * `: StarBluetoothTransport` = esta classe IMPLEMENTA a interface. `override`
- * marca cada membro que a interface exige.
+ * Uso no Cliente:
+ * ```
+ * val transport = BluetoothStarTransport(context, scope)
+ * val meuIp = transport.startAsClient(gateway.macAddress) // ex: "10.0.0.2"
+ * ```
  *
- * @param scope escopo das coroutines de leitura. Normalmente o do VpnService:
- *   quando ele é cancelado, o transporte se desliga sozinho (ver [watchScope]).
+ * Pré-requisitos: aparelhos pareados, [BluetoothPermissions] concedidas e
+ * Bluetooth ligado ([BluetoothAvailability.READY]).
+ *
+ * @param scope escopo das coroutines de leitura (ex: o do VpnService). Se for
+ *   cancelado, o transporte se desliga sozinho.
  */
 class BluetoothStarTransport(
     context: Context,
@@ -49,67 +56,48 @@ class BluetoothStarTransport(
     private val client = RfcommClient(context)
     private val ipPool = VirtualIpPool()
 
-    /** Um vizinho direto: o enlace e o escritor de quadros dele. */
+    /** Vizinho direto: o enlace e seu escritor de quadros (um único por enlace). */
     private class Peer(val link: BluetoothLink, val writer: FrameWriter)
 
-    /**
-     * A tabela IP -> vizinho.
-     * - No Gateway: um item por cliente ("10.0.0.2" -> link do cliente A, ...).
-     * - No Cliente: um item só ("10.0.0.1" -> link do Gateway).
-     *
-     * ConcurrentHashMap = mapa que aguenta várias threads lendo e escrevendo
-     * ao mesmo tempo (cada cliente tem sua coroutine de leitura).
-     */
+    /** Tabela IP virtual -> vizinho. Acessada pelas coroutines de leitura de cada cliente. */
     private val peers = ConcurrentHashMap<String, Peer>()
 
-    // @Volatile = toda thread sempre enxerga o valor mais recente da variável.
     @Volatile
     private var role: NodeRole? = null
 
     private var scopeWatcher: Job? = null
 
-    // ---------- Flows expostos ----------
-    //
-    // Padrão comum em Kotlin: uma versão Mutable PRIVADA (só nós alteramos)
-    // e uma versão somente leitura PÚBLICA (os outros só observam).
+    private val _connectedIps = MutableStateFlow<Set<String>>(emptySet())
 
     /**
-     * StateFlow = "variável observável": sempre tem um valor atual, e quem
-     * está observando é avisado a cada mudança. Ideal para estado
-     * (quem está conectado agora).
+     * IPs dos vizinhos conectados agora.
+     * Gateway: IPs dos clientes. Cliente: {"10.0.0.1"} enquanto conectado.
      */
-    private val _connectedIps = MutableStateFlow<Set<String>>(emptySet())
     override val connectedIps: StateFlow<Set<String>> = _connectedIps.asStateFlow()
 
     /**
-     * Channel = uma FILA entre coroutines: as leituras do Bluetooth colocam
-     * quadros de um lado, e o roteador do João tira do outro.
+     * Fila de quadros recebidos. Usa Channel (e não SharedFlow) para não perder
+     * quadros que chegam antes do roteador começar a coletar: no cliente, o
+     * roteador só é criado depois do handshake. Guarda até 64 quadros; se
+     * encher, a leitura do Bluetooth aguarda.
      *
-     * Por que não um SharedFlow? Um SharedFlow DESCARTA itens quando ainda
-     * ninguém está ouvindo. O roteador do João só é criado DEPOIS que o
-     * cliente recebe o IP no handshake, então os primeiros quadros poderiam
-     * se perder. A fila guarda até 64 quadros até alguém começar a ler. Se
-     * encher, a leitura do Bluetooth espera (isso se chama backpressure).
-     *
-     * Detalhe: com Channel, cada quadro vai para UM único coletor. Está
-     * certo aqui, porque só o roteador consome estes quadros.
+     * Cada quadro é entregue a um único coletor: apenas o roteador deve coletar.
      */
     private val frameQueue = Channel<ReceivedBluetoothFrame>(capacity = 64)
     override val receivedFrames: Flow<ReceivedBluetoothFrame> = frameQueue.receiveAsFlow()
 
-    /**
-     * IP virtual DESTE aparelho (null enquanto desconectado).
-     * Gateway: sempre 10.0.0.1. Cliente: o IP recebido no handshake.
-     *
-     * Não faz parte do contrato, mas o :app precisa dele para configurar a
-     * interface TUN do Pedro (addAddress) e o StarRouterEngine do João.
-     */
     private val _myVirtualIp = MutableStateFlow<String?>(null)
+
+    /**
+     * IP virtual deste aparelho, ou null enquanto desconectado.
+     * Gateway: "10.0.0.1". Cliente: o IP recebido no handshake.
+     * Usado para configurar a TUN (addAddress) e o StarRouterEngine.
+     */
     val myVirtualIp: StateFlow<String?> = _myVirtualIp.asStateFlow()
 
-    // ======================= GATEWAY =======================
+    // ---------------------------------------------------------------- Gateway
 
-    /** Liga o modo Gateway: começa a aceitar clientes e distribuir IPs. */
+    /** Inicia o modo Gateway: aceita clientes e distribui IPs em segundo plano. */
     @Synchronized
     fun startAsGateway() {
         check(role == null) { "Transporte já iniciado como $role" }
@@ -118,18 +106,17 @@ class BluetoothStarTransport(
         watchScope()
 
         server.start(scope) { link ->
-            // Cada cliente ganha sua própria coroutine. Assim o loop de
-            // accept() fica livre para receber o próximo imediatamente.
+            // Uma coroutine por cliente, para o loop de accept seguir livre.
             scope.launch(Dispatchers.IO) { acceptClient(link) }
         }
     }
 
+    /** Handshake com um novo cliente e leitura dos seus quadros até ele desconectar. */
     private suspend fun acceptClient(link: BluetoothLink) {
         val writer = link.frameWriter()
 
         val ip = ipPool.allocate()
         if (ip == null) {
-            // Rede cheia: avisa o cliente e desliga.
             runCatching { Handshake.sendRejection(writer) }
             link.close()
             return
@@ -138,7 +125,6 @@ class BluetoothStarTransport(
         try {
             Handshake.sendAssignment(writer, ip)
         } catch (e: IOException) {
-            // Cliente caiu durante o handshake: devolve o IP.
             link.close()
             ipPool.release(ip)
             return
@@ -146,24 +132,24 @@ class BluetoothStarTransport(
 
         val peer = Peer(link, writer)
         register(ip, peer)
-        readLoop(ip, peer, link.frameReader()) // fica aqui até o cliente desconectar
+        readLoop(ip, peer, link.frameReader())
     }
 
-    // ======================= CLIENTE =======================
+    // ---------------------------------------------------------------- Cliente
 
     /**
-     * Liga o modo Cliente: conecta no Gateway e espera receber um IP.
-     * Se a conexão cair depois, basta chamar de novo para reconectar.
+     * Inicia o modo Cliente: conecta ao Gateway e aguarda o IP do handshake.
+     * Se a conexão cair depois, pode ser chamado de novo para reconectar.
      *
-     * @param gatewayMac MAC do Gateway (de BluetoothDiscovery.listPairedDevices).
-     * @return o IP virtual recebido (ex: "10.0.0.2").
+     * @param gatewayMac MAC do Gateway (de [BluetoothDiscovery.listPairedDevices]).
+     * @return o IP virtual atribuído (ex: "10.0.0.2").
      * @throws GatewayRejectedException se a rede estiver cheia.
      * @throws IOException se não conseguir conectar.
      */
     suspend fun startAsClient(gatewayMac: String): String {
         synchronized(this) {
             check(role == null) { "Transporte já iniciado como $role" }
-            role = NodeRole.CLIENT // reserva o papel enquanto conecta
+            role = NodeRole.CLIENT
         }
 
         try {
@@ -174,13 +160,12 @@ class BluetoothStarTransport(
                 withContext(Dispatchers.IO) { Handshake.awaitAssignment(reader) }
             } catch (e: IOException) {
                 link.close()
-                throw e // `throw` repassa o erro para quem chamou
+                throw e
             }
 
             _myVirtualIp.value = myIp
             watchScope()
 
-            // No cliente, o único vizinho é o Gateway.
             val gatewayIp = NetworkConstants.GATEWAY_VIRTUAL_IP
             val peer = Peer(link, link.frameWriter())
             register(gatewayIp, peer)
@@ -188,21 +173,18 @@ class BluetoothStarTransport(
 
             return myIp
         } catch (e: Throwable) {
-            // Qualquer falha (inclusive cancelamento): libera o papel para
-            // permitir uma nova tentativa, e repassa o erro.
-            role = null
+            role = null // libera para nova tentativa
             throw e
         }
     }
 
-    // ================== ENVIO E RECEBIMENTO ==================
+    // ------------------------------------------------------ Envio e recepção
 
     /**
      * Envia um quadro ao vizinho dono de [targetVirtualIp].
-     * Devolve false se o IP não está conectado ou a conexão caiu.
+     * No cliente, apenas "10.0.0.1" existe; no Gateway, os IPs dos clientes.
      *
-     * No CLIENTE, só "10.0.0.1" existe na tabela. Quem decide mandar TUDO
-     * para o Gateway é o motor de encaminhamento do João, não nós.
+     * @return false se o IP não está conectado ou a conexão caiu durante o envio.
      */
     override suspend fun sendFrame(targetVirtualIp: String, frame: ByteArray): Boolean {
         val peer = peers[targetVirtualIp] ?: return false
@@ -219,47 +201,44 @@ class BluetoothStarTransport(
     }
 
     /**
-     * Lê quadros de um vizinho sem parar, colocando cada um na [frameQueue].
-     * Termina quando a conexão cai (EOFException/IOException).
+     * Lê quadros de um vizinho e os coloca em [frameQueue] até a conexão cair.
      *
-     * Atenção: `senderVirtualIp` é o VIZINHO de onde o quadro veio pelo
-     * rádio, não necessariamente quem criou o pacote. No cliente, todo quadro
-     * vem de "10.0.0.1", mesmo que o pacote IP original seja do 10.0.0.3.
+     * `senderVirtualIp` é o vizinho de onde o quadro veio pelo rádio, não o autor
+     * do pacote: no cliente, todo quadro vem de "10.0.0.1".
      */
     private suspend fun readLoop(ip: String, peer: Peer, reader: FrameReader) {
         try {
             while (true) {
-                val frame = reader.readFrame() // bloqueia até chegar um quadro
+                val frame = reader.readFrame()
                 frameQueue.send(ReceivedBluetoothFrame(ip, frame))
             }
         } catch (e: IOException) {
-            // O outro lado desconectou (ou chamamos stop()). Fim normal.
+            // Desconexão do outro lado ou stop().
         } finally {
-            // `finally` SEMPRE executa, com ou sem erro: garante a limpeza.
             unregister(ip, peer)
         }
     }
 
-    // ===================== TABELA DE VIZINHOS =====================
+    // ------------------------------------------------------ Tabela de vizinhos
 
     private fun register(ip: String, peer: Peer) {
         peers[ip] = peer
         publishIps()
     }
 
+    /** Remove o vizinho, fecha o enlace e libera o IP (Gateway) ou o estado (Cliente). */
     private fun unregister(ip: String, peer: Peer) {
-        // remove(ip, peer) só remove se o valor ainda for ESTE peer.
-        // Evita apagar por engano um cliente novo que já recebeu o mesmo IP.
+        // Só remove se ainda for este peer, para não apagar um cliente novo que recebeu o mesmo IP.
         if (!peers.remove(ip, peer)) return
 
         peer.link.close()
         when (role) {
-            NodeRole.GATEWAY -> ipPool.release(ip) // IP volta para a faixa livre
-            NodeRole.CLIENT -> { // perdemos o Gateway: volta ao estado inicial
+            NodeRole.GATEWAY -> ipPool.release(ip)
+            NodeRole.CLIENT -> {
                 _myVirtualIp.value = null
                 role = null
             }
-            null -> Unit // já parado
+            null -> Unit
         }
         publishIps()
     }
@@ -268,11 +247,11 @@ class BluetoothStarTransport(
         _connectedIps.value = peers.keys.toSet()
     }
 
-    // ======================= PARADA =======================
+    // ---------------------------------------------------------------- Parada
 
     /**
-     * Desliga tudo: para de aceitar clientes e fecha todos os enlaces.
-     * Depois disso, dá para chamar startAsGateway/startAsClient de novo.
+     * Para de aceitar clientes e fecha todos os enlaces.
+     * Depois disso, startAsGateway/startAsClient podem ser chamados de novo.
      */
     @Synchronized
     fun stop() {
@@ -280,34 +259,26 @@ class BluetoothStarTransport(
         scopeWatcher = null
         server.stop()
         role = null
-        // Fechar o link destrava o readFrame() bloqueado com IOException,
-        // e cada readLoop termina sozinho.
+        // Fechar os enlaces destrava os readFrame() bloqueados e encerra cada readLoop.
         peers.values.forEach { it.link.close() }
         peers.clear()
         ipPool.reset()
         publishIps()
         _myVirtualIp.value = null
-        // Descarta quadros antigos que ficaram na fila.
-        while (frameQueue.tryReceive().isSuccess) Unit
+        while (frameQueue.tryReceive().isSuccess) Unit // descarta quadros antigos
     }
 
     /**
-     * Garante que o transporte se desliga quando o [scope] é cancelado
-     * (ex: o VpnService foi encerrado), mesmo que ninguém chame [stop].
-     *
-     * Por que é necessário? accept() e readFrame() são chamadas bloqueantes
-     * do Java e não percebem o cancelamento das coroutines. Só fechar os
-     * sockets destrava elas. Esta coroutine fica "dormindo" em
-     * awaitCancellation() e, quando o escopo é cancelado, o `finally` chama stop().
+     * Chama [stop] quando o [scope] é cancelado. Necessário porque accept() e
+     * readFrame() são bloqueantes e só são destravados fechando os sockets.
      */
     private fun watchScope() {
         if (scopeWatcher != null) return
         scopeWatcher = scope.launch {
             try {
-                awaitCancellation() // dorme até ser cancelada
+                awaitCancellation()
             } finally {
-                // Só desliga se foi o ESCOPO que morreu. Se foi o próprio
-                // stop() que cancelou esta coroutine, não há nada a fazer.
+                // Só para se foi o escopo que morreu (não o próprio stop()).
                 if (!scope.isActive) stop()
             }
         }

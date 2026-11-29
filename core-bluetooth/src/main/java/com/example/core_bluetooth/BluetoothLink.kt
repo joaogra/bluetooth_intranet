@@ -7,50 +7,38 @@ import java.io.InputStream
 import java.io.OutputStream
 
 /**
- * Um ENLACE ponto a ponto já estabelecido entre dois aparelhos.
- * Equivale a "um cabo ligado entre dois computadores".
+ * Enlace ponto a ponto já estabelecido entre dois aparelhos (um "cabo" virtual).
  *
- * Depois de conectado, o RFCOMM se comporta como um socket TCP: um fluxo
- * contínuo de bytes nos dois sentidos (full-duplex), confiável e em ordem.
- * - [input]  -> bytes que o OUTRO aparelho enviou para nós.
- * - [output] -> bytes que nós enviamos para o OUTRO aparelho.
+ * O RFCOMM entrega um fluxo contínuo de bytes nos dois sentidos, confiável e em
+ * ordem, mas sem fronteiras entre mensagens. A separação em quadros é feita
+ * por [FrameReader]/[FrameWriter].
  *
- * Detalhe importante: um stream NÃO tem noção de "mensagem". Se enviarmos
- * 100 bytes e depois 50 bytes, o outro lado pode receber 150 de uma vez, ou
- * 30 + 120. Separar as mensagens é trabalho da Etapa 3 (framing).
- *
- * `internal` = só o código deste módulo enxerga esta classe. Os outros
- * integrantes usam apenas o [BluetoothStarTransport], que esconde os sockets.
- *
- * `: Closeable` = implementa a interface Closeable do Java. Isso permite
- * usar `link.use { ... }`, que fecha o link automaticamente no final.
+ * Criado apenas por [RfcommServer] e [RfcommClient]; uso interno do módulo.
  */
 internal class BluetoothLink(
     private val socket: BluetoothSocket,
 ) : Closeable {
 
-    /** Endereço MAC do aparelho do outro lado do enlace. */
+    /** MAC do aparelho do outro lado. */
     val remoteMac: String = socket.remoteDevice.address
 
-    /** Nome amigável do aparelho remoto (só para exibir na tela ou em logs). */
-    @SuppressLint("MissingPermission") // permissão já verificada antes de conectar
+    /** Nome do aparelho remoto (para logs). */
+    @SuppressLint("MissingPermission") // permissão verificada antes de conectar
     val remoteName: String = socket.remoteDevice.name ?: remoteMac
 
+    /** Bytes enviados pelo outro aparelho. */
     val input: InputStream get() = socket.inputStream
+
+    /** Bytes que enviamos ao outro aparelho. */
     val output: OutputStream get() = socket.outputStream
-    // `get() = ...` = propriedade CALCULADA: o valor é lido do socket toda vez
-    // que alguém acessa, em vez de ser guardado uma vez só.
 
     val isConnected: Boolean get() = socket.isConnected
 
     /**
-     * Fecha o enlace. Qualquer leitura bloqueada em [input], nos dois
-     * aparelhos, é destravada com IOException. É assim que se detecta que
-     * o outro lado "desplugou o cabo".
+     * Fecha o enlace. Leituras bloqueadas em [input], nos dois aparelhos, são
+     * destravadas com IOException; é assim que a desconexão é detectada.
      */
     override fun close() {
-        // runCatching { } executa o bloco e engole qualquer exceção.
-        // Fechar algo que já foi fechado não deve derrubar o app.
         runCatching { socket.close() }
     }
 

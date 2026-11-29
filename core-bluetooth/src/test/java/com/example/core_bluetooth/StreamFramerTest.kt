@@ -13,10 +13,10 @@ import kotlin.concurrent.thread
 /**
  * Testes do framer que rodam no PC (JUnit), sem celular.
  *
- * Truque: em vez de um socket Bluetooth de verdade, usamos streams em memória.
- * - ByteArrayOutputStream = um "socket" que guarda tudo o que foi escrito.
- * - ByteArrayInputStream  = um "socket" que entrega bytes já prontos.
- * O framer só conhece InputStream/OutputStream, então não percebe a diferença.
+ * Usa streams em memória no lugar do socket Bluetooth:
+ * - ByteArrayOutputStream guarda tudo o que foi escrito;
+ * - ByteArrayInputStream entrega bytes já prontos.
+ * O framer só depende de InputStream/OutputStream.
  *
  * Para rodar: clique na setinha verde ao lado de `class StreamFramerTest`
  * no Android Studio.
@@ -25,7 +25,6 @@ class StreamFramerTest {
 
     /** Escreve vários quadros num "socket falso" e devolve os bytes brutos. */
     private fun encode(vararg frames: ByteArray): ByteArray {
-        // `vararg` = aceita qualquer número de argumentos: encode(a), encode(a, b, c)...
         val wire = ByteArrayOutputStream()
         val writer = FrameWriter(wire)
         frames.forEach { writer.writeFrame(it) }
@@ -34,7 +33,6 @@ class StreamFramerTest {
 
     @Test
     fun `um quadro vai e volta igual`() {
-        // Kotlin permite nomes de teste com espaços entre crases ``.
         val original = byteArrayOf(0x45, 0x00, 0x01, 0x02) // começo de um pacote IPv4
         val reader = FrameReader(ByteArrayInputStream(encode(original)))
 
@@ -52,7 +50,7 @@ class StreamFramerTest {
 
     @Test
     fun `quadros grudados no stream sao separados corretamente (juncao)`() {
-        val a = ByteArray(300) { 1 } // array de 300 posições, todas com valor 1
+        val a = ByteArray(300) { 1 }
         val b = ByteArray(200) { 2 }
         val c = ByteArray(521) { 3 } // maior quadro real: MTU 512 + cabeçalho 9
 

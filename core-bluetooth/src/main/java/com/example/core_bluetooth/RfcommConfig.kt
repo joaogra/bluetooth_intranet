@@ -5,46 +5,33 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import java.util.UUID
 
-/**
- * Configurações compartilhadas por servidor (Gateway) e cliente.
- *
- * Por que existe um UUID?
- * No TCP/IP, um serviço é identificado por uma PORTA (ex: HTTP = 80).
- * No Bluetooth Clássico, o serviço é identificado por um UUID: um número de
- * 128 bits. O servidor "anuncia" esse UUID no SDP (Service Discovery
- * Protocol, uma espécie de lista de serviços do aparelho). O cliente pergunta
- * ao SDP do outro aparelho: "em qual canal RFCOMM está o serviço com este
- * UUID?". Recebe o número do canal (1 a 30) e conecta nele.
- *
- * Por isso os DOIS lados precisam usar exatamente o mesmo UUID.
- * Este valor foi gerado aleatoriamente só para o nosso app.
- */
+/** Configurações compartilhadas pelo servidor (Gateway) e pelo cliente. */
 internal object RfcommConfig {
+    /**
+     * Identificador do serviço RFCOMM (equivale à "porta" no TCP).
+     * O servidor registra este UUID no SDP do aparelho; o cliente consulta o SDP
+     * do Gateway para descobrir em qual canal RFCOMM o serviço está.
+     * Os dois lados precisam usar exatamente o mesmo valor.
+     */
     val SERVICE_UUID: UUID = UUID.fromString("b7e4a6f2-3c91-4d58-9a0e-5f1c2d3e4a6b")
 
-    /** Nome legível do serviço, registrado no SDP junto com o UUID. */
+    /** Nome do serviço registrado no SDP junto com o UUID. */
     const val SERVICE_NAME = "BluetoothIntranet"
 
     /**
-     * Limite do Bluetooth Clássico: um aparelho "mestre" (o Gateway) consegue
-     * manter no máximo 7 "escravos" ativos ao mesmo tempo. Essa pequena rede
-     * se chama PICONET. É o limite físico da nossa estrela.
+     * Máximo de clientes simultâneos. No Bluetooth Clássico, um mestre (o Gateway)
+     * mantém no máximo 7 escravos ativos por piconet.
      */
     const val MAX_CLIENTS = 7
 }
 
 /**
- * Devolve o rádio Bluetooth pronto para uso ou lança exceção explicando o motivo.
+ * Devolve o rádio Bluetooth pronto para uso.
  *
- * `internal` = visível só dentro deste módulo (:core-bluetooth). Os outros
- * integrantes não enxergam esta função.
+ * @throws IllegalStateException se o Bluetooth não estiver [BluetoothAvailability.READY].
  */
 internal fun requireReadyAdapter(context: Context): BluetoothAdapter {
     val state = BluetoothDiscovery(context).availability()
     check(state == BluetoothAvailability.READY) { "Bluetooth não está pronto: $state" }
-
-    // `!!` = "garanto que não é null; se for, lança exceção".
-    // Aqui é seguro: se o adapter fosse null, o estado seria UNSUPPORTED e o
-    // check acima já teria falhado.
     return context.getSystemService(BluetoothManager::class.java)!!.adapter
 }

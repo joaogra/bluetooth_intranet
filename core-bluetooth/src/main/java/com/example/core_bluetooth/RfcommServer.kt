@@ -11,24 +11,19 @@ import kotlinx.coroutines.launch
 import java.io.IOException
 
 /**
- * Servidor RFCOMM que roda no GATEWAY (o centro da estrela).
+ * Servidor RFCOMM multi-cliente que roda no Gateway.
  *
- * Funciona como um servidor TCP clássico:
- *   1. "listen": registra o serviço (UUID) no SDP e reserva um canal RFCOMM.
- *   2. "accept": fica esperando um cliente conectar. accept() BLOQUEIA a
- *      thread até alguém chegar.
- *   3. Quando um cliente chega, accept() devolve um socket SÓ para aquele
- *      cliente, e o servidor volta a esperar o próximo (passo 2).
+ * Funciona como um servidor TCP:
+ *   1. listen: registra [RfcommConfig.SERVICE_UUID] no SDP e reserva um canal RFCOMM;
+ *   2. accept: bloqueia até um cliente conectar e devolve um socket exclusivo dele;
+ *   3. volta ao passo 2 para aceitar o próximo cliente.
  *
- * Esse loop de accept é o que torna o servidor MULTI-CLIENTE: cada cliente
- * ganha seu próprio [BluetoothLink], e todos ficam ativos ao mesmo tempo.
+ * Só aceita aparelhos pareados (conexão "secure", criptografada com a chave do pareamento).
  */
 internal class RfcommServer(context: Context) {
 
     private val appContext: Context = context.applicationContext
 
-    // `var` = variável que PODE mudar (ao contrário de `val`).
-    // Começam null porque o servidor ainda não foi iniciado.
     private var serverSocket: BluetoothServerSocket? = null
     private var acceptJob: Job? = null
 
@@ -37,41 +32,27 @@ internal class RfcommServer(context: Context) {
     /**
      * Começa a aceitar clientes em segundo plano.
      *
-     * @param scope "escopo" das coroutines. Quando o escopo for cancelado
-     *   (ex: o serviço do app foi encerrado), o loop também para.
-     * @param onClientConnected função chamada a CADA cliente que conectar.
-     *   O tipo `(BluetoothLink) -> Unit` significa "uma função que recebe um
-     *   BluetoothLink e não devolve nada" (Unit = void do Java).
+     * @param scope escopo onde o loop de accept roda.
+     * @param onClientConnected chamado para cada cliente que conectar, com o enlace já aberto.
      */
-    @SuppressLint("MissingPermission") // requireReadyAdapter já verificou
+    @SuppressLint("MissingPermission") // verificada em requireReadyAdapter
     fun start(scope: CoroutineScope, onClientConnected: (BluetoothLink) -> Unit) {
         check(!isRunning) { "Servidor já está rodando" }
 
         val adapter = requireReadyAdapter(appContext)
-
-        // "Secure" = só aceita aparelhos PAREADOS, e o tráfego é criptografado
-        // com a chave trocada no pareamento.
         val server = adapter.listenUsingRfcommWithServiceRecord(
             RfcommConfig.SERVICE_NAME,
             RfcommConfig.SERVICE_UUID,
         )
         serverSocket = server
 
-        // launch { } inicia uma COROUTINE: um "mini-thread" leve que roda em
-        // paralelo. Dispatchers.IO = pool de threads próprio para operações
-        // que ficam bloqueadas esperando (rede, disco). Assim o accept()
-        // nunca trava a tela do app.
+        // accept() é bloqueante: roda numa thread de I/O para não travar a tela.
         acceptJob = scope.launch(Dispatchers.IO) {
-            // isActive = false quando a coroutine foi cancelada.
             while (isActive) {
-                // `try` também é expressão em Kotlin: devolve o valor do
-                // bloco que executou.
                 val socket = try {
-                    server.accept() // BLOQUEIA aqui até um cliente conectar
+                    server.accept()
                 } catch (e: IOException) {
-                    // Acontece quando stop() fecha o serverSocket: o accept()
-                    // é destravado com erro. Hora de sair do loop.
-                    break
+                    break // serverSocket fechado por stop()
                 }
                 onClientConnected(BluetoothLink(socket))
             }
@@ -79,14 +60,12 @@ internal class RfcommServer(context: Context) {
     }
 
     /**
-     * Para de aceitar NOVOS clientes. Os links já entregues continuam
-     * abertos: fechá-los é responsabilidade de quem os recebeu.
+     * Para de aceitar novos clientes. Os enlaces já entregues continuam abertos;
+     * fechá-los é responsabilidade de quem os recebeu.
      */
     fun stop() {
-        // Fechar o serverSocket é a ÚNICA forma de destravar um accept()
-        // bloqueado. Cancelar a coroutine sozinho não basta, porque o
-        // accept() é uma chamada bloqueante do Java que não "ouve" o
-        // cancelamento das coroutines.
+        // Fechar o serverSocket é a única forma de destravar um accept() bloqueado;
+        // cancelar a coroutine sozinho não basta.
         runCatching { serverSocket?.close() }
         acceptJob?.cancel()
         serverSocket = null

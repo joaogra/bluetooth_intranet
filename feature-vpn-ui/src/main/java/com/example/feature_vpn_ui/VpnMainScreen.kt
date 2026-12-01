@@ -1,5 +1,9 @@
 package com.example.feature_vpn_ui
 
+import android.app.Activity
+import android.net.VpnService
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -30,14 +35,23 @@ import com.example.core_contracts.NetworkConstants
 import com.example.core_contracts.NodeRole
 
 /**
- * Versão com estado local temporário para uso direto enquanto o fluxo de serviço/permissão
- * não é conectado (Etapas 1.4 e 2).
+ * Versão com estado local e fluxo de permissão [VpnService.prepare] para uso direto.
+ * O disparo do serviço real será conectado na Etapa 2.
  */
 @Composable
 fun VpnMainScreen(
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var uiState by remember { mutableStateOf(VpnUiState()) }
+
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            uiState = uiState.copy(isVpnActive = true)
+        }
+    }
 
     VpnMainScreen(
         state = uiState,
@@ -49,7 +63,16 @@ fun VpnMainScreen(
             uiState = uiState.copy(role = newRole, virtualIp = defaultIp)
         },
         onToggleVpn = {
-            uiState = uiState.copy(isVpnActive = !uiState.isVpnActive)
+            if (uiState.isVpnActive) {
+                uiState = uiState.copy(isVpnActive = false)
+            } else {
+                val prepareIntent = VpnService.prepare(context)
+                if (prepareIntent != null) {
+                    vpnPermissionLauncher.launch(prepareIntent)
+                } else {
+                    uiState = uiState.copy(isVpnActive = true)
+                }
+            }
         },
         modifier = modifier
     )

@@ -35,7 +35,7 @@
 
 ## Etapa 1 — Permissões, Manifest e UI Base
 
-- [ ] **1.1 Declarar `VpnService` no Manifest**
+- [x] **1.1 Declarar `VpnService` no Manifest**
   - Em `feature-vpn-ui/src/main/AndroidManifest.xml`, registrar o `<service>` com `android:permission="android.permission.BIND_VPN_SERVICE"` e `<intent-filter>` `android.net.VpnService`.
   - Adicionar permissões de notificação/serviço em primeiro plano (`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE` e `POST_NOTIFICATIONS` para Android 13/14+).
 - [x] **1.2 Modelar o estado da interface (`VpnUiState`)**
@@ -44,7 +44,7 @@
   - Seletor de modo (`NodeRole.GATEWAY` vs `NodeRole.CLIENT`).
   - Exibição do IP virtual atual (`10.0.0.X`) e status da VPN.
   - Botão de ativar/desativar rede.
-- [ ] **1.4 Implementar fluxo de permissão `VpnService.prepare()`**
+- [x] **1.4 Implementar fluxo de permissão `VpnService.prepare()`**
   - Usar `rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult())`.
   - Se `VpnService.prepare(context)` retornar uma `Intent`, solicitar autorização ao usuário antes de iniciar o serviço; se retornar `null`, iniciar diretamente.
 

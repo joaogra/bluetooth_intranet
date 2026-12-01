@@ -38,9 +38,9 @@
 - [ ] **1.1 Declarar `VpnService` no Manifest**
   - Em `feature-vpn-ui/src/main/AndroidManifest.xml`, registrar o `<service>` com `android:permission="android.permission.BIND_VPN_SERVICE"` e `<intent-filter>` `android.net.VpnService`.
   - Adicionar permissões de notificação/serviço em primeiro plano (`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE` e `POST_NOTIFICATIONS` para Android 13/14+).
-- [ ] **1.2 Modelar o estado da interface (`VpnUiState`)**
+- [x] **1.2 Modelar o estado da interface (`VpnUiState`)**
   - Campos: `role: NodeRole`, `isVpnActive: Boolean`, `virtualIp: String`, `packetsSent: Long`, `packetsReceived: Long`, `allowedPackages: Set<String>`, `connectedIps: Set<String>`.
-- [ ] **1.3 Construir tela principal em Jetpack Compose**
+- [x] **1.3 Construir tela principal em Jetpack Compose**
   - Seletor de modo (`NodeRole.GATEWAY` vs `NodeRole.CLIENT`).
   - Exibição do IP virtual atual (`10.0.0.X`) e status da VPN.
   - Botão de ativar/desativar rede.

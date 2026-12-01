@@ -82,10 +82,10 @@
 
 ## Etapa 4 — Filtro de Apps e Diagnóstico
 
-- [ ] **4.1 Filtro de aplicativos permitidos**
+- [x] **4.1 Filtro de aplicativos permitidos**
   - Permitir escolher apps na UI e aplicar `builder.addAllowedApplication(packageName)` na criação do túnel (ou `addDisallowedApplication(context.packageName)` quando nenhum filtro restrito estiver ativo, evitando loop de tráfego do próprio app).
-- [ ] **4.2 Contadores de pacotes em tempo real**
+- [x] **4.2 Contadores de pacotes em tempo real**
   - Expor `StateFlow` com contadores de pacotes enviados e recebidos (atualizados nos loops da Etapa 3) e observar `StarBluetoothTransport.connectedIps`.
-- [ ] **4.3 Painel de diagnóstico na UI e teste no aparelho Samsung**
+- [x] **4.3 Painel de diagnóstico na UI e teste no aparelho Samsung**
   - Exibir contadores e IPs conectados na tela Compose.
   - Validar captura de pacotes com o `FakeLocalPacketPort` via USB (`adb`) no celular Samsung.

@@ -1,10 +1,13 @@
 package com.example.feature_vpn_ui
 
 import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.net.VpnService
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,17 +16,28 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,14 +48,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.core_contracts.NetworkConstants
 import com.example.core_contracts.NodeRole
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private data class LaunchableApp(
+    val appName: String,
+    val packageName: String
+)
 
 /**
- * Versão conectada ao [IntranetVpnService] com fluxo de permissão [VpnService.prepare].
+ * Versão conectada ao [IntranetVpnService] com fluxo de permissão [VpnService.prepare],
+ * filtro de aplicativos e painel de diagnóstico em tempo real.
  */
 @Composable
 fun VpnMainScreen(
@@ -49,13 +72,23 @@ fun VpnMainScreen(
 ) {
     val context = LocalContext.current
     val isServiceRunning by IntranetVpnService.isRunning.collectAsState()
+    val packetsSent by IntranetVpnService.packetsSent.collectAsState()
+    val packetsReceived by IntranetVpnService.packetsReceived.collectAsState()
+    val bluetoothTransport = IntranetVpnService.bluetoothTransport
+    val connectedIps by if (bluetoothTransport != null) {
+        bluetoothTransport.connectedIps.collectAsState()
+    } else {
+        remember { mutableStateOf(emptySet()) }
+    }
+
     var uiState by remember { mutableStateOf(VpnUiState()) }
 
     val startVpnService = {
         val intent = IntranetVpnService.startIntent(
             context = context,
             role = uiState.role,
-            virtualIp = uiState.virtualIp
+            virtualIp = uiState.virtualIp,
+            allowedPackages = uiState.allowedPackages
         )
         ContextCompat.startForegroundService(context, intent)
     }
@@ -69,13 +102,21 @@ fun VpnMainScreen(
     }
 
     VpnMainScreen(
-        state = uiState.copy(isVpnActive = isServiceRunning),
+        state = uiState.copy(
+            isVpnActive = isServiceRunning,
+            packetsSent = packetsSent,
+            packetsReceived = packetsReceived,
+            connectedIps = connectedIps
+        ),
         onRoleSelected = { newRole ->
             val defaultIp = when (newRole) {
                 NodeRole.GATEWAY -> NetworkConstants.GATEWAY_VIRTUAL_IP
                 NodeRole.CLIENT -> "${NetworkConstants.SUBNET_PREFIX}2"
             }
             uiState = uiState.copy(role = newRole, virtualIp = defaultIp)
+        },
+        onAllowedPackagesChanged = { updatedPackages ->
+            uiState = uiState.copy(allowedPackages = updatedPackages)
         },
         onToggleVpn = {
             if (isServiceRunning) {
@@ -100,14 +141,18 @@ fun VpnMainScreen(
 fun VpnMainScreen(
     state: VpnUiState,
     onRoleSelected: (NodeRole) -> Unit,
+    onAllowedPackagesChanged: (Set<String>) -> Unit = {},
     onToggleVpn: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showAppPicker by remember { mutableStateOf(false) }
+
     Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -125,7 +170,16 @@ fun VpnMainScreen(
                 onRoleSelected = onRoleSelected
             )
 
-            Spacer(modifier = Modifier.weight(1f))
+            AppFilterCard(
+                allowedPackages = state.allowedPackages,
+                enabled = !state.isVpnActive,
+                onOpenPicker = { showAppPicker = true },
+                onClearFilter = { onAllowedPackagesChanged(emptySet()) }
+            )
+
+            DiagnosticsCard(state = state)
+
+            Spacer(modifier = Modifier.height(4.dp))
 
             Button(
                 onClick = onToggleVpn,
@@ -144,6 +198,17 @@ fun VpnMainScreen(
                 )
             }
         }
+    }
+
+    if (showAppPicker) {
+        AppPickerDialog(
+            selectedPackages = state.allowedPackages,
+            onDismiss = { showAppPicker = false },
+            onConfirm = { newSelection ->
+                onAllowedPackagesChanged(newSelection)
+                showAppPicker = false
+            }
+        )
     }
 }
 
@@ -289,6 +354,230 @@ private fun RoleOptionButton(
     }
 }
 
+@Composable
+private fun AppFilterCard(
+    allowedPackages: Set<String>,
+    enabled: Boolean,
+    onOpenPicker: () -> Unit,
+    onClearFilter: () -> Unit
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Filtro de Aplicativos",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = if (allowedPackages.isEmpty()) {
+                    "Capturando todos os apps (exceto este aplicativo)."
+                } else {
+                    "Capturando apenas ${allowedPackages.size} app(s): ${allowedPackages.joinToString(", ")}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onOpenPicker,
+                    enabled = enabled,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Selecionar apps")
+                }
+                if (allowedPackages.isNotEmpty()) {
+                    TextButton(
+                        onClick = onClearFilter,
+                        enabled = enabled
+                    ) {
+                        Text("Limpar")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticsCard(state: VpnUiState) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "Diagnóstico da Rede",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Pacotes enviados (TUN → Rede):",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = state.packetsSent.toString(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Pacotes recebidos (Rede → TUN):",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = state.packetsReceived.toString(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Text(
+                text = if (state.connectedIps.isEmpty()) {
+                    "Nós Bluetooth conectados: nenhum"
+                } else {
+                    "Nós Bluetooth conectados: ${state.connectedIps.joinToString(", ")}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppPickerDialog(
+    selectedPackages: Set<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (Set<String>) -> Unit
+) {
+    val context = LocalContext.current
+    var apps by remember { mutableStateOf<List<LaunchableApp>>(emptyList()) }
+    var searchQuery by remember { mutableStateOf("") }
+    var tempSelection by remember(selectedPackages) { mutableStateOf(selectedPackages) }
+
+    LaunchedEffect(Unit) {
+        apps = loadLaunchableApps(context)
+    }
+
+    val filteredApps = remember(apps, searchQuery) {
+        if (searchQuery.isBlank()) {
+            apps
+        } else {
+            apps.filter {
+                it.appName.contains(searchQuery, ignoreCase = true) ||
+                    it.packageName.contains(searchQuery, ignoreCase = true)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Selecionar aplicativos") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Buscar por nome ou pacote") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                ) {
+                    items(filteredApps, key = { it.packageName }) { app ->
+                        val checked = app.packageName in tempSelection
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    tempSelection = if (checked) {
+                                        tempSelection - app.packageName
+                                    } else {
+                                        tempSelection + app.packageName
+                                    }
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    tempSelection = if (isChecked) {
+                                        tempSelection + app.packageName
+                                    } else {
+                                        tempSelection - app.packageName
+                                    }
+                                }
+                            )
+                            Column(modifier = Modifier.padding(start = 8.dp)) {
+                                Text(
+                                    text = app.appName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = app.packageName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(tempSelection) }) {
+                Text("Aplicar (${tempSelection.size})")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+
+private suspend fun loadLaunchableApps(context: Context): List<LaunchableApp> =
+    withContext(Dispatchers.IO) {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        pm.queryIntentActivities(intent, 0)
+            .asSequence()
+            .mapNotNull { resolveInfo ->
+                val pkg = resolveInfo.activityInfo?.packageName ?: return@mapNotNull null
+                if (pkg == context.packageName) return@mapNotNull null
+                val label = resolveInfo.loadLabel(pm).toString()
+                LaunchableApp(appName = label, packageName = pkg)
+            }
+            .distinctBy { it.packageName }
+            .sortedBy { it.appName.lowercase() }
+            .toList()
+    }
+
 @Preview(showBackground = true)
 @Composable
 private fun VpnMainScreenClientPreview() {
@@ -309,7 +598,10 @@ private fun VpnMainScreenGatewayActivePreview() {
             state = VpnUiState(
                 role = NodeRole.GATEWAY,
                 isVpnActive = true,
-                virtualIp = NetworkConstants.GATEWAY_VIRTUAL_IP
+                virtualIp = NetworkConstants.GATEWAY_VIRTUAL_IP,
+                packetsSent = 42,
+                packetsReceived = 18,
+                connectedIps = setOf("10.0.0.2", "10.0.0.3")
             ),
             onRoleSelected = {},
             onToggleVpn = {}

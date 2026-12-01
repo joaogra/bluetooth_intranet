@@ -17,6 +17,7 @@ import androidx.core.app.ServiceCompat
 import com.example.core_contracts.LocalPacketPort
 import com.example.core_contracts.NetworkConstants
 import com.example.core_contracts.NodeRole
+import com.example.core_contracts.StarBluetoothTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,8 +57,15 @@ class IntranetVpnService : VpnService() {
                 val role = runCatching { NodeRole.valueOf(roleName) }.getOrDefault(NodeRole.CLIENT)
                 val virtualIp = intent?.getStringExtra(EXTRA_VIRTUAL_IP)
                     ?: defaultVirtualIpFor(role)
+                val allowedPackages = intent?.getStringArrayListExtra(EXTRA_ALLOWED_PACKAGES)
+                    ?.toSet()
+                    .orEmpty()
 
-                startTunnel(role = role, virtualIp = virtualIp)
+                startTunnel(
+                    role = role,
+                    virtualIp = virtualIp,
+                    allowedPackages = allowedPackages
+                )
                 return START_STICKY
             }
 
@@ -65,7 +73,11 @@ class IntranetVpnService : VpnService() {
         }
     }
 
-    private fun startTunnel(role: NodeRole, virtualIp: String) {
+    private fun startTunnel(
+        role: NodeRole,
+        virtualIp: String,
+        allowedPackages: Set<String> = emptySet()
+    ) {
         // Garante fechamento de túnel anterior antes de reconfigurar.
         closeTunInterface()
         serviceJob.cancelChildren()
@@ -79,10 +91,21 @@ class IntranetVpnService : VpnService() {
             .addDnsServer(DEFAULT_DNS_SERVER)
             .setMtu(NetworkConstants.VIRTUAL_MTU)
 
-        try {
-            builder.addDisallowedApplication(packageName)
-        } catch (e: PackageManager.NameNotFoundException) {
-            Log.w(TAG, "Não foi possível excluir o próprio pacote da VPN.", e)
+        val filteredPackages = allowedPackages.filter { it != packageName }
+        if (filteredPackages.isNotEmpty()) {
+            filteredPackages.forEach { allowedPkg ->
+                try {
+                    builder.addAllowedApplication(allowedPkg)
+                } catch (e: PackageManager.NameNotFoundException) {
+                    Log.w(TAG, "Pacote permitido não encontrado: $allowedPkg", e)
+                }
+            }
+        } else {
+            try {
+                builder.addDisallowedApplication(packageName)
+            } catch (e: PackageManager.NameNotFoundException) {
+                Log.w(TAG, "Não foi possível excluir o próprio pacote da VPN.", e)
+            }
         }
 
         val established = builder.establish()
@@ -154,6 +177,8 @@ class IntranetVpnService : VpnService() {
         serviceJob.cancelChildren()
         closeTunInterface()
         _isRunning.value = false
+        _packetsSent.value = 0L
+        _packetsReceived.value = 0L
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -240,6 +265,8 @@ class IntranetVpnService : VpnService() {
         Log.i(TAG, "IntranetVpnService destruído.")
         closeTunInterface()
         _isRunning.value = false
+        _packetsSent.value = 0L
+        _packetsReceived.value = 0L
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -256,6 +283,7 @@ class IntranetVpnService : VpnService() {
         const val ACTION_STOP = "com.example.feature_vpn_ui.action.STOP"
         const val EXTRA_ROLE = "extra_role"
         const val EXTRA_VIRTUAL_IP = "extra_virtual_ip"
+        const val EXTRA_ALLOWED_PACKAGES = "extra_allowed_packages"
 
         private const val CHANNEL_ID = "bluetooth_intranet_vpn"
         private const val NOTIFICATION_ID = 1001
@@ -277,11 +305,20 @@ class IntranetVpnService : VpnService() {
         @Volatile
         var localPacketPort: LocalPacketPort = FakeLocalPacketPort()
 
-        fun startIntent(context: Context, role: NodeRole, virtualIp: String): Intent =
+        @Volatile
+        var bluetoothTransport: StarBluetoothTransport? = null
+
+        fun startIntent(
+            context: Context,
+            role: NodeRole,
+            virtualIp: String,
+            allowedPackages: Set<String> = emptySet()
+        ): Intent =
             Intent(context, IntranetVpnService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_ROLE, role.name)
                 putExtra(EXTRA_VIRTUAL_IP, virtualIp)
+                putStringArrayListExtra(EXTRA_ALLOWED_PACKAGES, ArrayList(allowedPackages))
             }
 
         fun stopIntent(context: Context): Intent =

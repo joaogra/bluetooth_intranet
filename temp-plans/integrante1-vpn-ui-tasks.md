@@ -52,30 +52,30 @@
 
 ## Etapa 2 — Configuração do Túnel TUN (`VpnService`)
 
-- [ ] **2.1 Criar `IntranetVpnService : VpnService()`**
+- [x] **2.1 Criar `IntranetVpnService : VpnService()`**
   - Tratar `onStartCommand` com ações `ACTION_START` e `ACTION_STOP`, recebendo `NodeRole` e o IP virtual (`10.0.0.X`).
-- [ ] **2.2 Configurar `VpnService.Builder`**
+- [x] **2.2 Configurar `VpnService.Builder`**
   - `addAddress("10.0.0.X", 24)`
   - `addRoute("0.0.0.0", 0)`
   - `addDnsServer("8.8.8.8")`
   - `setMtu(NetworkConstants.VIRTUAL_MTU)` (`512`)
   - Chamar `establish()` e guardar o `ParcelFileDescriptor`.
-- [ ] **2.3 Gerenciar ciclo de vida e encerramento seguro**
+- [x] **2.3 Gerenciar ciclo de vida e encerramento seguro**
   - Implementar `onRevoke()` e `onDestroy()` para cancelar o `CoroutineScope` do serviço, fechar o `ParcelFileDescriptor` e atualizar o estado da UI para inativo.
-- [ ] **2.4 Configurar Foreground Service (estabilidade no Samsung/One UI)**
+- [x] **2.4 Configurar Foreground Service (estabilidade no Samsung/One UI)**
   - Criar canal de notificação e chamar `startForeground(...)` ao subir a VPN para evitar que o sistema encerre o serviço em segundo plano.
 
 ---
 
 ## Etapa 3 — Leitura e Escrita de Pacotes (Coroutines + `LocalPacketPort`)
 
-- [ ] **3.1 Abrir streams do descritor TUN**
+- [x] **3.1 Abrir streams do descritor TUN**
   - Instanciar `FileInputStream(tunFd.fileDescriptor)` e `FileOutputStream(tunFd.fileDescriptor)`.
-- [ ] **3.2 Coroutine de leitura (`TUN -> LocalPacketPort`)**
+- [x] **3.2 Coroutine de leitura (`TUN -> LocalPacketPort`)**
   - Em `Dispatchers.IO`, alocar buffer compatível com `VIRTUAL_MTU` (`512` bytes), ler com `input.read(buffer)` e, quando `length > 0`, enviar `buffer.copyOf(length)` para `localPacketPort.onOutboundIpPacket(...)`.
-- [ ] **3.3 Coroutine de escrita (`LocalPacketPort -> TUN`)**
+- [x] **3.3 Coroutine de escrita (`LocalPacketPort -> TUN`)**
   - Em `Dispatchers.IO`, coletar `localPacketPort.inboundIpPackets` e gravar os bytes no `FileOutputStream`.
-- [ ] **3.4 Tratamento de erros de I/O e cancelamento**
+- [x] **3.4 Tratamento de erros de I/O e cancelamento**
   - Capturar `IOException` ao encerrar o túnel sem gerar crash e garantir fechamento dos streams no `finally`.
 
 ---

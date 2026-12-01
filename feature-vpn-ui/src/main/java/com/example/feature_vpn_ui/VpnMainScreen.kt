@@ -24,6 +24,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,30 +36,40 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.core_contracts.NetworkConstants
 import com.example.core_contracts.NodeRole
 
 /**
- * Versão com estado local e fluxo de permissão [VpnService.prepare] para uso direto.
- * O disparo do serviço real será conectado na Etapa 2.
+ * Versão conectada ao [IntranetVpnService] com fluxo de permissão [VpnService.prepare].
  */
 @Composable
 fun VpnMainScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val isServiceRunning by IntranetVpnService.isRunning.collectAsState()
     var uiState by remember { mutableStateOf(VpnUiState()) }
+
+    val startVpnService = {
+        val intent = IntranetVpnService.startIntent(
+            context = context,
+            role = uiState.role,
+            virtualIp = uiState.virtualIp
+        )
+        ContextCompat.startForegroundService(context, intent)
+    }
 
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            uiState = uiState.copy(isVpnActive = true)
+            startVpnService()
         }
     }
 
     VpnMainScreen(
-        state = uiState,
+        state = uiState.copy(isVpnActive = isServiceRunning),
         onRoleSelected = { newRole ->
             val defaultIp = when (newRole) {
                 NodeRole.GATEWAY -> NetworkConstants.GATEWAY_VIRTUAL_IP
@@ -67,14 +78,14 @@ fun VpnMainScreen(
             uiState = uiState.copy(role = newRole, virtualIp = defaultIp)
         },
         onToggleVpn = {
-            if (uiState.isVpnActive) {
-                uiState = uiState.copy(isVpnActive = false)
+            if (isServiceRunning) {
+                context.startService(IntranetVpnService.stopIntent(context))
             } else {
                 val prepareIntent = VpnService.prepare(context)
                 if (prepareIntent != null) {
                     vpnPermissionLauncher.launch(prepareIntent)
                 } else {
-                    uiState = uiState.copy(isVpnActive = true)
+                    startVpnService()
                 }
             }
         },

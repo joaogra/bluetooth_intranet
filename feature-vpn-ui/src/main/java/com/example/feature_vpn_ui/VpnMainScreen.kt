@@ -4,21 +4,24 @@ import android.app.Activity
 import android.net.VpnService
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -29,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.core_contracts.NetworkConstants
@@ -183,19 +187,23 @@ private fun RoleSelectorCard(
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.Start)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                FilterChip(
+                RoleOptionButton(
+                    title = "Cliente",
+                    subtitle = "Offline\n(recebe internet)",
                     selected = selectedRole == NodeRole.CLIENT,
+                    enabled = enabled,
                     onClick = { onRoleSelected(NodeRole.CLIENT) },
-                    enabled = enabled,
-                    label = { Text("Cliente") }
+                    modifier = Modifier.weight(1f)
                 )
-                FilterChip(
+                RoleOptionButton(
+                    title = "Gateway",
+                    subtitle = "Com internet\n(compartilha rede)",
                     selected = selectedRole == NodeRole.GATEWAY,
-                    onClick = { onRoleSelected(NodeRole.GATEWAY) },
                     enabled = enabled,
-                    label = { Text("Gateway") }
+                    onClick = { onRoleSelected(NodeRole.GATEWAY) },
+                    modifier = Modifier.weight(1f)
                 )
             }
             if (!enabled) {
@@ -205,6 +213,67 @@ private fun RoleSelectorCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun RoleOptionButton(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val containerColor = when {
+        selected && enabled -> MaterialTheme.colorScheme.primary
+        selected && !enabled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+        !selected && enabled -> MaterialTheme.colorScheme.surface
+        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.5f)
+    }
+    val contentColor = when {
+        selected -> MaterialTheme.colorScheme.onPrimary
+        enabled -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+    }
+    val borderColor = when {
+        selected && enabled -> MaterialTheme.colorScheme.primary
+        selected && !enabled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+        enabled -> MaterialTheme.colorScheme.outline
+        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+    }
+
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.aspectRatio(2.5f / 3f),
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
+        contentColor = contentColor,
+        border = BorderStroke(width = if (selected) 2.dp else 1.5.dp, color = borderColor),
+        shadowElevation = if (selected && enabled) 4.dp else 0.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+                color = contentColor.copy(alpha = if (selected) 0.9f else 0.75f)
+            )
         }
     }
 }

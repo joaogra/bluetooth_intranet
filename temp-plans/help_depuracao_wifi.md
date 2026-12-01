@@ -50,7 +50,7 @@ adb devices
 
 - Compilar e instalar o app no celular conectado:
   ```powershell
-  .\gradlew :app:installDebug
+  gradle :app:installDebug
   ```
 - Ver logs em tempo real:
   ```powershell

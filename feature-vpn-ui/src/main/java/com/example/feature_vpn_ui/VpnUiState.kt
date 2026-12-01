@@ -15,3 +15,4 @@ data class VpnUiState(
     val allowedPackages: Set<String> = emptySet(),
     val connectedIps: Set<String> = emptySet()
 )
+    

@@ -22,10 +22,10 @@ O projeto é dividido em módulos independentes conectados por interfaces em `:c
 ### 👤 Integrante 1 — Interface Virtual e UI (`:feature-vpn-ui`) -> Pedro José
 **Objetivo:** Capturar o tráfego IPv4 do sistema operacional Android e exibir o status da rede.
 
-- [ ] **Etapa 1 (Permissões e UI Base):** Criar a tela principal em Jetpack Compose com seletor de modo (*Cliente* vs. *Gateway*), botão de ativar/desativar rede e solicitação de permissão `VpnService.prepare()`.
-- [ ] **Etapa 2 (Configuração do Túnel TUN):** Estender `VpnService` configurando o IP virtual do nó (`10.0.0.X/24`), rota padrão (`0.0.0.0/0`), DNS (`8.8.8.8`) e **MTU = 512 bytes**.
-- [ ] **Etapa 3 (Leitura e Escrita de Pacotes):** Implementar *Coroutines* lendo pacotes IPv4 crus do `FileInputStream` (enviando para `LocalPacketPort`) e escrevendo respostas no `FileOutputStream`.
-- [ ] **Etapa 4 (Filtro e Diagnóstico):** Adicionar opção de filtrar apps permitidos (`addAllowedApplication`) e exibir contadores de pacotes enviados/recebidos na tela.
+- [x] **Etapa 1 (Permissões e UI Base):** Criar a tela principal em Jetpack Compose com seletor de modo (*Cliente* vs. *Gateway*), botão de ativar/desativar rede e solicitação de permissão `VpnService.prepare()`.
+- [x] **Etapa 2 (Configuração do Túnel TUN):** Estender `VpnService` configurando o IP virtual do nó (`10.0.0.X/24`), rota padrão (`0.0.0.0/0`), DNS (`8.8.8.8`) e **MTU = 512 bytes**.
+- [x] **Etapa 3 (Leitura e Escrita de Pacotes):** Implementar *Coroutines* lendo pacotes IPv4 crus do `FileInputStream` (enviando para `LocalPacketPort`) e escrevendo respostas no `FileOutputStream`.
+- [x] **Etapa 4 (Filtro e Diagnóstico):** Adicionar opção de filtrar apps permitidos (`addAllowedApplication`) e exibir contadores de pacotes enviados/recebidos na tela.
 
 ---
 

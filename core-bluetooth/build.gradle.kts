@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.core_bluethooth"
+    namespace = "com.example.core_bluetooth"
     compileSdk = 35
 
     defaultConfig {
@@ -37,6 +37,9 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")
-    implementation(project(":core-contracts"))
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
+    // `api` em vez de `implementation`: a API pública deste módulo expõe tipos
+    // do :core-contracts (StarBluetoothTransport) e das coroutines (StateFlow).
+    // Com `api`, quem depender de :core-bluetooth recebe essas bibliotecas junto.
+    api(project(":core-contracts"))
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
 }

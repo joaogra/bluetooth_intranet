@@ -1,5 +1,45 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
->
+<!--
+    Manifesto do módulo :core-bluetooth.
+
+    Quando o app é compilado, o Android "mescla" (merge) este arquivo com o
+    manifesto do :app. Por isso as permissões que o Bluetooth precisa ficam
+    declaradas AQUI, junto do código que usa elas — o :app não precisa saber.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+        Android 11 (API 30) ou inferior: modelo ANTIGO de permissões.
+        BLUETOOTH e BLUETOOTH_ADMIN são permissões "normais" (concedidas
+        automaticamente na instalação, sem pop-up). O maxSdkVersion="30" faz
+        elas só existirem em aparelhos antigos.
+    -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+
+    <!--
+        Android 12 (API 31) ou superior: modelo NOVO de permissões.
+        São permissões "perigosas" (runtime): o usuário precisa aceitar um
+        pop-up enquanto o app está rodando.
+
+        BLUETOOTH_CONNECT -> ler a lista de pareados, abrir sockets RFCOMM.
+        BLUETOOTH_SCAN    -> procurar aparelhos próximos (descoberta).
+            neverForLocation = prometemos ao sistema que NÃO usamos o scan
+            para descobrir a localização do usuário. Assim o Android não
+            exige também a permissão de localização.
+    -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+
+    <!-- Declara que o app depende do hardware de Bluetooth Clássico. -->
+    <uses-feature
+        android:name="android.hardware.bluetooth"
+        android:required="true" />
 
 </manifest>

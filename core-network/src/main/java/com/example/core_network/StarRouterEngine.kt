@@ -6,6 +6,7 @@ import com.example.core_contracts.NetworkConstants
 import com.example.core_contracts.ReceivedBluetoothFrame
 import com.example.core_contracts.StarBluetoothTransport
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
@@ -31,8 +32,8 @@ class StarRouterEngine(
     fun start (){
         if (routingJob?.isActive == true) return
 
-        routingJob = scope.launch {
-            launch {
+        routingJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            launch(start = CoroutineStart.UNDISPATCHED) {
                 // rotina escutando o bluetooth
                 bluetoothTransport.receivedFrames.collect { received ->
                     handleIncomingBluetoothFrame(received)
@@ -41,7 +42,7 @@ class StarRouterEngine(
             }
 
             if(isGateway && gatewayPort != null) {
-                launch {
+                launch(start = CoroutineStart.UNDISPATCHED) {
                     // se é o Gatway, tb escuta oq vem da internet
                     gatewayPort.internetResponses.collect { responseIpv4 ->
                         handleInternetResponse(responseIpv4)

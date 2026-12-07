@@ -23,6 +23,6 @@ rootProject.name = "BluetoothIntranet"
 include(":app")
 include(":core-contracts")
 include(":core-network")
-include(":core-bluethooth")
+include(":core-bluetooth")
 include(":core-gateway")
 include(":feature-vpn-ui")

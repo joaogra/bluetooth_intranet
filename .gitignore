@@ -7,3 +7,5 @@
 .cxx/
 build/
 **/build/
+bin/
+**/bin/

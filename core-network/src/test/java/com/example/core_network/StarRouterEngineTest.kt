@@ -158,7 +158,7 @@ class StarRouterEngineTest {
 
         // 1. Cliente envia pacote para 8.8.8.8
         val requestPacket = buildDummyIpv4Packet(srcIp = clientIp, dstIp = "8.8.8.8", payloadText = "REQ!")
-        clientRouter.onOutBoundIpPacket(requestPacket)
+        clientRouter.onOutboundIpPacket(requestPacket)
         advanceUntilIdle()
 
         // Verifica se o pacote atravessou o Bluetooth e chegou no NAT do Gateway
@@ -204,7 +204,7 @@ class StarRouterEngineTest {
 
         // Cliente A manda pacote diretamente para o IP do Cliente B
         val intranetPacket = buildDummyIpv4Packet(srcIp = clientAIp, dstIp = clientBIp, payloadText = "OLA!")
-        clientARouter.onOutBoundIpPacket(intranetPacket)
+        clientARouter.onOutboundIpPacket(intranetPacket)
         advanceUntilIdle()
         collectJob.join()
 

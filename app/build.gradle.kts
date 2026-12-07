@@ -40,6 +40,9 @@ dependencies {
 
     implementation(project(":feature-vpn-ui"))
     implementation(project(":core-contracts"))
+    implementation(project(":core-network"))
+    implementation(project(":core-bluetooth"))
+    implementation(project(":core-gateway"))
     implementation("androidx.core:core-ktx:1.10.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.6.1")
     implementation("androidx.activity:activity-compose:1.8.0")

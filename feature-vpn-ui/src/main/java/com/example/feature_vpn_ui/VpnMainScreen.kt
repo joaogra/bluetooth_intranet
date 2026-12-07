@@ -1,9 +1,13 @@
 package com.example.feature_vpn_ui
 
+import android.Manifest
 import android.app.Activity
+import android.bluetooth.BluetoothAdapter
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.VpnService
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -32,6 +36,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -63,31 +68,61 @@ private data class LaunchableApp(
 )
 
 /**
- * Versão conectada ao [IntranetVpnService] com fluxo de permissão [VpnService.prepare],
+ * Versão conectada ao [IntranetVpnService] e ao [BluetoothUiController], gerenciando
+ * permissões de Bluetooth, Notificações e [VpnService.prepare], seleção do Gateway pareado,
  * filtro de aplicativos e painel de diagnóstico em tempo real.
  */
 @Composable
 fun VpnMainScreen(
+    bluetoothController: BluetoothUiController? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val isServiceRunning by IntranetVpnService.isRunning.collectAsState()
+    val connectionState by IntranetVpnService.connectionState.collectAsState()
+    val activeVirtualIp by IntranetVpnService.activeVirtualIp.collectAsState()
     val packetsSent by IntranetVpnService.packetsSent.collectAsState()
     val packetsReceived by IntranetVpnService.packetsReceived.collectAsState()
-    val bluetoothTransport = IntranetVpnService.bluetoothTransport
-    val connectedIps by if (bluetoothTransport != null) {
-        bluetoothTransport.connectedIps.collectAsState()
-    } else {
-        remember { mutableStateOf(emptySet()) }
-    }
+    val connectedIps by IntranetVpnService.connectedIps.collectAsState()
+    val serviceError by IntranetVpnService.errorMessage.collectAsState()
 
     var uiState by remember { mutableStateOf(VpnUiState()) }
+    var localError by remember { mutableStateOf<String?>(null) }
+
+    val refreshBluetoothState: () -> Unit = {
+        if (bluetoothController != null) {
+            val status = bluetoothController.checkStatus()
+            val devices = if (status == BluetoothUiStatus.READY) {
+                runCatching { bluetoothController.listPairedDevices() }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            val currentSelection = uiState.selectedGatewayMac
+            val validSelection = when {
+                currentSelection != null && devices.any { it.macAddress == currentSelection } -> currentSelection
+                devices.size == 1 -> devices.first().macAddress
+                else -> null
+            }
+            uiState = uiState.copy(
+                bluetoothStatus = status,
+                pairedDevices = devices,
+                selectedGatewayMac = validSelection
+            )
+        }
+    }
+
+    LaunchedEffect(bluetoothController) {
+        refreshBluetoothState()
+    }
 
     val startVpnService = {
+        IntranetVpnService.clearError()
+        localError = null
         val intent = IntranetVpnService.startIntent(
             context = context,
             role = uiState.role,
-            virtualIp = uiState.virtualIp,
+            virtualIp = if (uiState.role == NodeRole.GATEWAY) NetworkConstants.GATEWAY_VIRTUAL_IP else null,
+            gatewayMac = if (uiState.role == NodeRole.CLIENT) uiState.selectedGatewayMac else null,
             allowedPackages = uiState.allowedPackages
         )
         ContextCompat.startForegroundService(context, intent)
@@ -98,35 +133,125 @@ fun VpnMainScreen(
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             startVpnService()
+        } else {
+            localError = "Permissão de VPN negada pelo usuário."
         }
+    }
+
+    val launchVpnPrepareOrStart = {
+        val prepareIntent = VpnService.prepare(context)
+        if (prepareIntent != null) {
+            vpnPermissionLauncher.launch(prepareIntent)
+        } else {
+            startVpnService()
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        // Mesmo que notificações sejam negadas, seguimos com a preparação da VPN.
+        launchVpnPrepareOrStart()
+    }
+
+    val requestNotificationsAndStartVpn = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            launchVpnPrepareOrStart()
+        }
+    }
+
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        refreshBluetoothState()
+    }
+
+    val enableBluetoothLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        refreshBluetoothState()
+    }
+
+    val displayedIp = activeVirtualIp ?: when (uiState.role) {
+        NodeRole.GATEWAY -> NetworkConstants.GATEWAY_VIRTUAL_IP
+        NodeRole.CLIENT -> "Atribuído pelo Gateway"
     }
 
     VpnMainScreen(
         state = uiState.copy(
             isVpnActive = isServiceRunning,
+            connectionState = connectionState,
+            virtualIp = displayedIp,
             packetsSent = packetsSent,
             packetsReceived = packetsReceived,
-            connectedIps = connectedIps
+            connectedIps = connectedIps,
+            errorMessage = serviceError ?: localError
         ),
         onRoleSelected = { newRole ->
-            val defaultIp = when (newRole) {
-                NodeRole.GATEWAY -> NetworkConstants.GATEWAY_VIRTUAL_IP
-                NodeRole.CLIENT -> "${NetworkConstants.SUBNET_PREFIX}2"
+            localError = null
+            IntranetVpnService.clearError()
+            uiState = uiState.copy(role = newRole)
+        },
+        onGatewaySelected = { mac ->
+            localError = null
+            IntranetVpnService.clearError()
+            uiState = uiState.copy(selectedGatewayMac = mac)
+        },
+        onRefreshBluetooth = {
+            localError = null
+            refreshBluetoothState()
+        },
+        onRequestBluetoothPermission = {
+            val perms = bluetoothController?.requiredPermissions ?: emptyArray()
+            if (perms.isNotEmpty()) {
+                bluetoothPermissionLauncher.launch(perms)
+            } else {
+                refreshBluetoothState()
             }
-            uiState = uiState.copy(role = newRole, virtualIp = defaultIp)
+        },
+        onRequestEnableBluetooth = {
+            enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
         },
         onAllowedPackagesChanged = { updatedPackages ->
             uiState = uiState.copy(allowedPackages = updatedPackages)
         },
         onToggleVpn = {
-            if (isServiceRunning) {
+            if (isServiceRunning || connectionState == VpnConnectionState.CONNECTING) {
                 context.startService(IntranetVpnService.stopIntent(context))
             } else {
-                val prepareIntent = VpnService.prepare(context)
-                if (prepareIntent != null) {
-                    vpnPermissionLauncher.launch(prepareIntent)
-                } else {
-                    startVpnService()
+                refreshBluetoothState()
+                val btStatus = bluetoothController?.checkStatus() ?: BluetoothUiStatus.READY
+                when (btStatus) {
+                    BluetoothUiStatus.UNSUPPORTED -> {
+                        localError = "Este dispositivo não possui rádio Bluetooth."
+                    }
+
+                    BluetoothUiStatus.MISSING_PERMISSION -> {
+                        localError = "Conceda as permissões de Bluetooth para continuar."
+                        val perms = bluetoothController?.requiredPermissions ?: emptyArray()
+                        if (perms.isNotEmpty()) {
+                            bluetoothPermissionLauncher.launch(perms)
+                        }
+                    }
+
+                    BluetoothUiStatus.DISABLED -> {
+                        localError = "Ligue o Bluetooth antes de ativar a rede."
+                        enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                    }
+
+                    BluetoothUiStatus.READY -> {
+                        if (uiState.role == NodeRole.CLIENT && uiState.selectedGatewayMac == null) {
+                            localError = "Selecione um aparelho pareado para atuar como Gateway."
+                        } else {
+                            localError = null
+                            requestNotificationsAndStartVpn()
+                        }
+                    }
                 }
             }
         },
@@ -141,11 +266,16 @@ fun VpnMainScreen(
 fun VpnMainScreen(
     state: VpnUiState,
     onRoleSelected: (NodeRole) -> Unit,
+    onGatewaySelected: (String) -> Unit = {},
+    onRefreshBluetooth: () -> Unit = {},
+    onRequestBluetoothPermission: () -> Unit = {},
+    onRequestEnableBluetooth: () -> Unit = {},
     onAllowedPackagesChanged: (Set<String>) -> Unit = {},
     onToggleVpn: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showAppPicker by remember { mutableStateOf(false) }
+    val controlsEnabled = !state.isBusyOrActive
 
     Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
         Column(
@@ -164,15 +294,28 @@ fun VpnMainScreen(
 
             StatusCard(state = state)
 
+            if (state.errorMessage != null) {
+                ErrorCard(message = state.errorMessage)
+            }
+
             RoleSelectorCard(
                 selectedRole = state.role,
-                enabled = !state.isVpnActive,
+                enabled = controlsEnabled,
                 onRoleSelected = onRoleSelected
+            )
+
+            BluetoothGatewayCard(
+                state = state,
+                enabled = controlsEnabled,
+                onGatewaySelected = onGatewaySelected,
+                onRefreshBluetooth = onRefreshBluetooth,
+                onRequestBluetoothPermission = onRequestBluetoothPermission,
+                onRequestEnableBluetooth = onRequestEnableBluetooth
             )
 
             AppFilterCard(
                 allowedPackages = state.allowedPackages,
-                enabled = !state.isVpnActive,
+                enabled = controlsEnabled,
                 onOpenPicker = { showAppPicker = true },
                 onClearFilter = { onAllowedPackagesChanged(emptySet()) }
             )
@@ -181,19 +324,26 @@ fun VpnMainScreen(
 
             Spacer(modifier = Modifier.height(4.dp))
 
+            val buttonText = when (state.connectionState) {
+                VpnConnectionState.CONNECTED -> "Desativar Rede"
+                VpnConnectionState.CONNECTING -> "Cancelar Conexão"
+                VpnConnectionState.DISCONNECTED ->
+                    if (state.isVpnActive) "Desativar Rede" else "Ativar Rede"
+            }
+
             Button(
                 onClick = onToggleVpn,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp),
-                colors = if (state.isVpnActive) {
+                colors = if (state.isBusyOrActive) {
                     ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 } else {
                     ButtonDefaults.buttonColors()
                 }
             ) {
                 Text(
-                    text = if (state.isVpnActive) "Desativar Rede" else "Ativar Rede",
+                    text = buttonText,
                     style = MaterialTheme.typography.titleMedium
                 )
             }
@@ -214,10 +364,16 @@ fun VpnMainScreen(
 
 @Composable
 private fun StatusCard(state: VpnUiState) {
+    val statusText = when {
+        state.connectionState == VpnConnectionState.CONNECTING -> "Status: Conectando..."
+        state.isVpnActive || state.connectionState == VpnConnectionState.CONNECTED -> "Status: Conectado"
+        else -> "Status: Desconectado"
+    }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
-            containerColor = if (state.isVpnActive) {
+            containerColor = if (state.isVpnActive || state.connectionState == VpnConnectionState.CONNECTED) {
                 MaterialTheme.colorScheme.primaryContainer
             } else {
                 MaterialTheme.colorScheme.surfaceVariant
@@ -229,7 +385,7 @@ private fun StatusCard(state: VpnUiState) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = if (state.isVpnActive) "Status: Conectado" else "Status: Desconectado",
+                text = statusText,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
@@ -241,6 +397,158 @@ private fun StatusCard(state: VpnUiState) {
                 text = "Modo atual: ${if (state.role == NodeRole.GATEWAY) "Gateway (com internet)" else "Cliente (offline)"}",
                 style = MaterialTheme.typography.bodyMedium
             )
+        }
+    }
+}
+
+@Composable
+private fun ErrorCard(message: String) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer
+        )
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.padding(14.dp)
+        )
+    }
+}
+
+@Composable
+private fun BluetoothGatewayCard(
+    state: VpnUiState,
+    enabled: Boolean,
+    onGatewaySelected: (String) -> Unit,
+    onRefreshBluetooth: () -> Unit,
+    onRequestBluetoothPermission: () -> Unit,
+    onRequestEnableBluetooth: () -> Unit
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (state.role == NodeRole.CLIENT) {
+                        "Gateway Bluetooth (Pareados)"
+                    } else {
+                        "Servidor Bluetooth (Gateway)"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                TextButton(
+                    onClick = onRefreshBluetooth,
+                    enabled = enabled
+                ) {
+                    Text("Atualizar")
+                }
+            }
+
+            when (state.bluetoothStatus) {
+                BluetoothUiStatus.UNSUPPORTED -> {
+                    Text(
+                        text = "Este aparelho não possui hardware Bluetooth (ex.: emulador).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                BluetoothUiStatus.MISSING_PERMISSION -> {
+                    Text(
+                        text = "Permissões de Bluetooth são necessárias para listar aparelhos pareados e abrir conexões RFCOMM.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = onRequestBluetoothPermission,
+                        enabled = enabled,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Conceder permissões Bluetooth")
+                    }
+                }
+
+                BluetoothUiStatus.DISABLED -> {
+                    Text(
+                        text = "O Bluetooth está desligado. Ligue o rádio para iniciar a rede.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = onRequestEnableBluetooth,
+                        enabled = enabled,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Ligar Bluetooth")
+                    }
+                }
+
+                BluetoothUiStatus.READY -> {
+                    if (state.role == NodeRole.GATEWAY) {
+                        Text(
+                            text = "Bluetooth pronto. Ao ativar, este celular aceitará conexões RFCOMM de até 7 clientes pareados e distribuirá IPs na faixa 10.0.0.2..254.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (state.pairedDevices.isEmpty()) {
+                        Text(
+                            text = "Nenhum aparelho pareado encontrado. Pareie este celular com o celular Gateway nas configurações do Android e toque em Atualizar.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            text = "Selecione o aparelho pareado que está rodando em modo Gateway:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            state.pairedDevices.forEach { peer ->
+                                val isSelected = peer.macAddress == state.selectedGatewayMac
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = enabled) {
+                                            onGatewaySelected(peer.macAddress)
+                                        }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(
+                                        selected = isSelected,
+                                        onClick = { onGatewaySelected(peer.macAddress) },
+                                        enabled = enabled
+                                    )
+                                    Column(modifier = Modifier.padding(start = 8.dp)) {
+                                        Text(
+                                            text = peer.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = peer.macAddress,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -478,9 +786,9 @@ private fun AppPickerDialog(
         if (searchQuery.isBlank()) {
             apps
         } else {
+            val q = searchQuery.trim().lowercase()
             apps.filter {
-                it.appName.contains(searchQuery, ignoreCase = true) ||
-                    it.packageName.contains(searchQuery, ignoreCase = true)
+                it.appName.lowercase().contains(q) || it.packageName.lowercase().contains(q)
             }
         }
     }
@@ -583,7 +891,14 @@ private suspend fun loadLaunchableApps(context: Context): List<LaunchableApp> =
 private fun VpnMainScreenClientPreview() {
     MaterialTheme {
         VpnMainScreen(
-            state = VpnUiState(role = NodeRole.CLIENT, isVpnActive = false),
+            state = VpnUiState(
+                role = NodeRole.CLIENT,
+                isVpnActive = false,
+                pairedDevices = listOf(
+                    PairedBluetoothDevice("Pixel Gateway", "AA:BB:CC:11:22:33")
+                ),
+                selectedGatewayMac = "AA:BB:CC:11:22:33"
+            ),
             onRoleSelected = {},
             onToggleVpn = {}
         )
@@ -598,6 +913,7 @@ private fun VpnMainScreenGatewayActivePreview() {
             state = VpnUiState(
                 role = NodeRole.GATEWAY,
                 isVpnActive = true,
+                connectionState = VpnConnectionState.CONNECTED,
                 virtualIp = NetworkConstants.GATEWAY_VIRTUAL_IP,
                 packetsSent = 42,
                 packetsReceived = 18,

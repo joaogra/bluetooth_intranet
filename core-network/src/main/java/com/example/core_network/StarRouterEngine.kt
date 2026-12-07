@@ -5,6 +5,7 @@ import com.example.core_contracts.LocalPacketPort
 import com.example.core_contracts.NetworkConstants
 import com.example.core_contracts.ReceivedBluetoothFrame
 import com.example.core_contracts.StarBluetoothTransport
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -36,8 +37,13 @@ class StarRouterEngine(
             launch(start = CoroutineStart.UNDISPATCHED) {
                 // rotina escutando o bluetooth
                 bluetoothTransport.receivedFrames.collect { received ->
-                    handleIncomingBluetoothFrame(received)
-
+                    try {
+                        handleIncomingBluetoothFrame(received)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Isola falhas de um pacote individual para não derrubar o loop do roteador.
+                    }
                 }
             }
 
@@ -45,7 +51,13 @@ class StarRouterEngine(
                 launch(start = CoroutineStart.UNDISPATCHED) {
                     // se é o Gatway, tb escuta oq vem da internet
                     gatewayPort.internetResponses.collect { responseIpv4 ->
-                        handleInternetResponse(responseIpv4)
+                        try {
+                            handleInternetResponse(responseIpv4)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Isola falhas de encaminhamento para não encerrar a escuta da internet.
+                        }
                     }
                 }
             }
@@ -60,7 +72,7 @@ class StarRouterEngine(
 
 
     // Pacote gerado por um aplicativo do próprio dispositivo
-    override suspend fun onOutBoundIpPacket(rawIpv4: ByteArray){
+    override suspend fun onOutboundIpPacket(rawIpv4: ByteArray){
         val header = Ipv4Inspector.inspect(rawIpv4) ?: return
         val dstIp = header.destinationIp
 

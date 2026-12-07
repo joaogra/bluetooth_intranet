@@ -1,9 +1,12 @@
 package com.example.core_gateway
 
 import com.example.core_contracts.InternetGatewayPort
+import com.example.core_contracts.NetworkConstants
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -23,9 +26,9 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Callback para proteger sockets externos contra loop na interface VpnService.
  */
-fun interface SocketProtector {
+interface SocketProtector {
     fun protectSocket(socket: Socket): Boolean
-    fun protectDatagram(socket: DatagramSocket): Boolean = false
+    fun protectDatagram(socket: DatagramSocket): Boolean
 }
 
 data class Ipv4HeaderInfo(
@@ -53,25 +56,33 @@ private class TcpSession(
     val inputStream: InputStream,
     var nextServerSeq: Long,
     var nextClientSeq: Long
-)
+) {
+    val stateLock = Any()
+    val writeLock = Any()
+}
 
 class NatInternetGateway(
     private val socketProtector: SocketProtector? = null
 ) : InternetGatewayPort {
 
-    private val gatewayScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val gatewayJob = SupervisorJob()
+    private val gatewayScope = CoroutineScope(gatewayJob + Dispatchers.IO)
     private val tcpSessions = ConcurrentHashMap<TcpSessionKey, TcpSession>()
+    private val openingSessions = ConcurrentHashMap.newKeySet<TcpSessionKey>()
     private val ipIdentificationCounter = AtomicLong(1000)
 
-    private val _internetResponses = MutableSharedFlow<ByteArray>(extraBufferCapacity = 128)
+    private val _internetResponses = MutableSharedFlow<ByteArray>(extraBufferCapacity = 256)
     override val internetResponses: Flow<ByteArray> = _internetResponses.asSharedFlow()
 
+    @Volatile
     override var isGatewayActive: Boolean = false
         private set
 
     fun setGatewayActive(active: Boolean) {
         isGatewayActive = active
         if (!active) {
+            gatewayJob.cancelChildren()
+            openingSessions.clear()
             closeAllTcpSessions()
         }
     }
@@ -81,7 +92,13 @@ class NatInternetGateway(
         val header = parseIpv4Header(rawIpv4) ?: return
 
         when (header.protocol) {
-            17 -> handleUdpPacket(rawIpv4, header)
+            17 -> {
+                // Copia o pacote antes de despachar para evitar mutação externa.
+                val packetCopy = rawIpv4.copyOf()
+                gatewayScope.launch {
+                    handleUdpPacket(packetCopy, header)
+                }
+            }
             6 -> handleTcpPacket(rawIpv4, header)
         }
     }
@@ -99,22 +116,31 @@ class NatInternetGateway(
 
         val udpPayload = rawIpv4.copyOfRange(dataOffset, dataEnd)
 
-        val responsePayload = withContext(Dispatchers.IO) {
-            DatagramSocket().use { socket ->
-                socketProtector?.protectDatagram(socket)
-                socket.soTimeout = 3000
+        val responsePayload = try {
+            withContext(Dispatchers.IO) {
+                DatagramSocket().use { socket ->
+                    socketProtector?.protectDatagram(socket)
+                    socket.soTimeout = UDP_TIMEOUT_MS
 
-                val targetAddress = InetAddress.getByName(header.destinationIp)
-                val outPacket = DatagramPacket(udpPayload, udpPayload.size, targetAddress, dstPort)
-                socket.send(outPacket)
+                    val targetAddress = InetAddress.getByName(header.destinationIp)
+                    val outPacket = DatagramPacket(udpPayload, udpPayload.size, targetAddress, dstPort)
+                    socket.send(outPacket)
 
-                val buffer = ByteArray(1500)
-                val inPacket = DatagramPacket(buffer, buffer.size)
-                socket.receive(inPacket)
+                    val buffer = ByteArray(1500)
+                    val inPacket = DatagramPacket(buffer, buffer.size)
+                    socket.receive(inPacket)
 
-                inPacket.data.copyOfRange(0, inPacket.length)
+                    inPacket.data.copyOfRange(0, inPacket.length)
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Timeout DNS/UDP ou rede indisponível: descarta apenas esta requisição.
+            return
         }
+
+        if (!isGatewayActive) return
 
         val replyIpv4 = buildIpv4UdpReply(
             srcIp = header.destinationIp,
@@ -133,16 +159,15 @@ class NatInternetGateway(
         val srcPort = readUint16(rawIpv4, tcpOffset)
         val dstPort = readUint16(rawIpv4, tcpOffset + 2)
         val seqNum = readUint32(rawIpv4, tcpOffset + 4)
-        val ackNum = readUint32(rawIpv4, tcpOffset + 8)
         val dataOffsetWords = (rawIpv4[tcpOffset + 12].toInt() ushr 4) and 0x0F
         val tcpHeaderBytes = dataOffsetWords * 4
         if (tcpHeaderBytes < 20 || rawIpv4.size < tcpOffset + tcpHeaderBytes) return
 
         val flags = rawIpv4[tcpOffset + 13].toInt() and 0xFF
-        val isSyn = (flags and 0x02) != 0
-        val isAck = (flags and 0x10) != 0
-        val isFin = (flags and 0x01) != 0
-        val isRst = (flags and 0x04) != 0
+        val isSyn = (flags and FLAG_SYN) != 0
+        val isAck = (flags and FLAG_ACK) != 0
+        val isFin = (flags and FLAG_FIN) != 0
+        val isRst = (flags and FLAG_RST) != 0
 
         val ipEnd = minOf(rawIpv4.size, header.totalLength)
         val payloadStart = tcpOffset + tcpHeaderBytes
@@ -160,22 +185,34 @@ class NatInternetGateway(
         )
 
         if (isRst) {
+            openingSessions.remove(key)
             closeTcpSession(key)
             return
         }
 
         if (isSyn && !isAck) {
-            openTcpSession(key, clientInitialSeq = seqNum)
+            // Evita abrir conexões duplicadas caso o cliente retransmita SYN.
+            if (!openingSessions.add(key)) return
+            gatewayScope.launch {
+                openTcpSession(key, clientInitialSeq = seqNum)
+            }
             return
         }
 
         val session = tcpSessions[key] ?: return
 
         if (isFin) {
-            session.nextClientSeq = (seqNum + 1) and 0xFFFFFFFFL
+            val (serverSeq, clientAck) = synchronized(session.stateLock) {
+                session.nextClientSeq = (seqNum + payload.size + 1) and 0xFFFFFFFFL
+                val sSeq = session.nextServerSeq
+                session.nextServerSeq = (sSeq + 1) and 0xFFFFFFFFL
+                sSeq to session.nextClientSeq
+            }
             sendTcpSegment(
-                session = session,
-                flags = 0x11, // FIN + ACK
+                key = key,
+                serverSeq = serverSeq,
+                clientAck = clientAck,
+                flags = FLAG_FIN or FLAG_ACK,
                 payload = ByteArray(0)
             )
             closeTcpSession(key)
@@ -183,78 +220,189 @@ class NatInternetGateway(
         }
 
         if (payload.isNotEmpty()) {
-            session.nextClientSeq = (seqNum + payload.size) and 0xFFFFFFFFL
-            withContext(Dispatchers.IO) {
-                session.outputStream.write(payload)
-                session.outputStream.flush()
+            val shouldWrite = synchronized(session.stateLock) {
+                if (seqNum == session.nextClientSeq) {
+                    session.nextClientSeq = (seqNum + payload.size) and 0xFFFFFFFFL
+                    true
+                } else {
+                    false
+                }
+            }
+
+            if (shouldWrite) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        synchronized(session.writeLock) {
+                            session.outputStream.write(payload)
+                            session.outputStream.flush()
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    val (serverSeq, clientAck) = synchronized(session.stateLock) {
+                        session.nextServerSeq to session.nextClientSeq
+                    }
+                    sendTcpSegment(
+                        key = key,
+                        serverSeq = serverSeq,
+                        clientAck = clientAck,
+                        flags = FLAG_RST or FLAG_ACK,
+                        payload = ByteArray(0)
+                    )
+                    closeTcpSession(key)
+                    return
+                }
+            }
+
+            val (serverSeq, clientAck) = synchronized(session.stateLock) {
+                session.nextServerSeq to session.nextClientSeq
             }
             sendTcpSegment(
-                session = session,
-                flags = 0x10, // ACK
+                key = key,
+                serverSeq = serverSeq,
+                clientAck = clientAck,
+                flags = FLAG_ACK,
                 payload = ByteArray(0)
             )
         }
     }
 
     private suspend fun openTcpSession(key: TcpSessionKey, clientInitialSeq: Long) {
-        closeTcpSession(key)
+        try {
+            closeTcpSession(key)
 
-        val socket = withContext(Dispatchers.IO) {
-            val s = Socket()
-            socketProtector?.protectSocket(s)
-            s.tcpNoDelay = true
-            s.soTimeout = 5000
-            s.connect(InetSocketAddress(key.serverIp, key.serverPort), 4000)
-            s
-        }
-
-        val serverInitialSeq = 10000L
-        val session = TcpSession(
-            key = key,
-            socket = socket,
-            outputStream = socket.getOutputStream(),
-            inputStream = socket.getInputStream(),
-            nextServerSeq = serverInitialSeq,
-            nextClientSeq = (clientInitialSeq + 1) and 0xFFFFFFFFL
-        )
-        tcpSessions[key] = session
-
-        // Responde SYN + ACK ao cliente virtual
-        sendTcpSegment(
-            session = session,
-            flags = 0x12, // SYN + ACK
-            payload = ByteArray(0)
-        )
-        session.nextServerSeq = (session.nextServerSeq + 1) and 0xFFFFFFFFL
-
-        // Lê respostas do socket real e devolve no Flow IPv4
-        gatewayScope.launch {
-            val buf = ByteArray(1024)
-            try {
-                while (isGatewayActive && !session.socket.isClosed) {
-                    val read = session.inputStream.read(buf)
-                    if (read <= 0) break
-                    val chunk = buf.copyOfRange(0, read)
-                    sendTcpSegment(
-                        session = session,
-                        flags = 0x18, // PSH + ACK
-                        payload = chunk
-                    )
-                    session.nextServerSeq = (session.nextServerSeq + read) and 0xFFFFFFFFL
+            val socket = try {
+                withContext(Dispatchers.IO) {
+                    val s = Socket()
+                    socketProtector?.protectSocket(s)
+                    s.tcpNoDelay = true
+                    s.soTimeout = TCP_READ_TIMEOUT_MS
+                    s.connect(InetSocketAddress(key.serverIp, key.serverPort), TCP_CONNECT_TIMEOUT_MS)
+                    s
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
-                // Socket encerrado ou timeout
-            } finally {
-                closeTcpSession(key)
+                sendTcpSegment(
+                    key = key,
+                    serverSeq = 0L,
+                    clientAck = (clientInitialSeq + 1) and 0xFFFFFFFFL,
+                    flags = FLAG_RST or FLAG_ACK,
+                    payload = ByteArray(0)
+                )
+                return
             }
+
+            if (!isGatewayActive) {
+                runCatching { socket.close() }
+                return
+            }
+
+            val serverInitialSeq = 10000L
+            val session = TcpSession(
+                key = key,
+                socket = socket,
+                outputStream = socket.getOutputStream(),
+                inputStream = socket.getInputStream(),
+                nextServerSeq = (serverInitialSeq + 1) and 0xFFFFFFFFL,
+                nextClientSeq = (clientInitialSeq + 1) and 0xFFFFFFFFL
+            )
+            tcpSessions[key] = session
+
+            // Responde SYN + ACK ao cliente virtual
+            sendTcpSegment(
+                key = key,
+                serverSeq = serverInitialSeq,
+                clientAck = session.nextClientSeq,
+                flags = FLAG_SYN or FLAG_ACK,
+                payload = ByteArray(0)
+            )
+
+            // Lê respostas do socket real respeitando o MTU virtual (512 bytes).
+            gatewayScope.launch {
+                val buf = ByteArray(MAX_TCP_PAYLOAD_BYTES)
+                var cleanEof = false
+                try {
+                    while (isGatewayActive && !session.socket.isClosed) {
+                        val read = session.inputStream.read(buf)
+                        if (read < 0) {
+                            cleanEof = true
+                            break
+                        }
+                        if (read == 0) continue
+
+                        val chunk = buf.copyOfRange(0, read)
+                        val (serverSeq, clientAck) = synchronized(session.stateLock) {
+                            val sSeq = session.nextServerSeq
+                            session.nextServerSeq = (sSeq + read) and 0xFFFFFFFFL
+                            sSeq to session.nextClientSeq
+                        }
+                        sendTcpSegment(
+                            key = key,
+                            serverSeq = serverSeq,
+                            clientAck = clientAck,
+                            flags = FLAG_PSH or FLAG_ACK,
+                            payload = chunk
+                        )
+                    }
+                } catch (_: Exception) {
+                    // Socket encerrado ou timeout
+                } finally {
+                    if (cleanEof && isGatewayActive && tcpSessions[key] === session) {
+                        val (serverSeq, clientAck) = synchronized(session.stateLock) {
+                            val sSeq = session.nextServerSeq
+                            session.nextServerSeq = (sSeq + 1) and 0xFFFFFFFFL
+                            sSeq to session.nextClientSeq
+                        }
+                        runCatching {
+                            sendTcpSegment(
+                                key = key,
+                                serverSeq = serverSeq,
+                                clientAck = clientAck,
+                                flags = FLAG_FIN or FLAG_ACK,
+                                payload = ByteArray(0)
+                            )
+                        }
+                    }
+                    closeTcpSession(key)
+                }
+            }
+        } finally {
+            openingSessions.remove(key)
         }
     }
 
     private suspend fun sendTcpSegment(
-        session: TcpSession,
+        key: TcpSessionKey,
+        serverSeq: Long,
+        clientAck: Long,
         flags: Int,
         payload: ByteArray
     ) {
+        val packet = buildIpv4TcpSegment(
+            srcIp = key.serverIp,
+            dstIp = key.clientIp,
+            srcPort = key.serverPort,
+            dstPort = key.clientPort,
+            seqNum = serverSeq,
+            ackNum = clientAck,
+            flags = flags,
+            payload = payload
+        )
+        _internetResponses.emit(packet)
+    }
+
+    internal fun buildIpv4TcpSegment(
+        srcIp: String,
+        dstIp: String,
+        srcPort: Int,
+        dstPort: Int,
+        seqNum: Long,
+        ackNum: Long,
+        flags: Int,
+        payload: ByteArray
+    ): ByteArray {
         val tcpHeaderLen = 20
         val tcpTotalLen = tcpHeaderLen + payload.size
         val ipTotalLen = 20 + tcpTotalLen
@@ -272,14 +420,16 @@ class NatInternetGateway(
         buf.put(64.toByte()) // TTL
         buf.put(6.toByte()) // Protocolo TCP
         buf.putShort(0) // Checksum IPv4 calculado abaixo
-        buf.put(ipStringToBytes(session.key.serverIp))
-        buf.put(ipStringToBytes(session.key.clientIp))
+        val srcIpBytes = ipStringToBytes(srcIp)
+        val dstIpBytes = ipStringToBytes(dstIp)
+        buf.put(srcIpBytes)
+        buf.put(dstIpBytes)
 
         // Cabeçalho TCP (20 bytes)
-        buf.putShort(session.key.serverPort.toShort())
-        buf.putShort(session.key.clientPort.toShort())
-        buf.putInt(session.nextServerSeq.toInt())
-        buf.putInt(session.nextClientSeq.toInt())
+        buf.putShort(srcPort.toShort())
+        buf.putShort(dstPort.toShort())
+        buf.putInt(seqNum.toInt())
+        buf.putInt(ackNum.toInt())
         buf.put(0x50.toByte()) // Data offset = 5 words (20 bytes)
         buf.put(flags.toByte())
         buf.putShort(65535.toShort()) // Window size
@@ -291,17 +441,19 @@ class NatInternetGateway(
         packet[10] = ((ipChecksum ushr 8) and 0xFF).toByte()
         packet[11] = (ipChecksum and 0xFF).toByte()
 
-        val tcpChecksum = computeTcpChecksum(
-            srcIp = ipStringToBytes(session.key.serverIp),
-            dstIp = ipStringToBytes(session.key.clientIp),
-            tcpSegment = packet,
-            tcpOffset = 20,
-            tcpLength = tcpTotalLen
+        val tcpChecksum = computeTransportChecksum(
+            srcIp = srcIpBytes,
+            dstIp = dstIpBytes,
+            protocol = 6,
+            segment = packet,
+            segmentOffset = 20,
+            segmentLength = tcpTotalLen,
+            checksumFieldRelativeOffset = 16
         )
         packet[20 + 16] = ((tcpChecksum ushr 8) and 0xFF).toByte()
         packet[20 + 17] = (tcpChecksum and 0xFF).toByte()
 
-        _internetResponses.emit(packet)
+        return packet
     }
 
     private fun closeTcpSession(key: TcpSessionKey) {
@@ -317,7 +469,7 @@ class NatInternetGateway(
         tcpSessions.keys.toList().forEach { closeTcpSession(it) }
     }
 
-    private fun buildIpv4UdpReply(
+    internal fun buildIpv4UdpReply(
         srcIp: String,
         dstIp: String,
         srcPort: Int,
@@ -329,6 +481,9 @@ class NatInternetGateway(
         val ident = (ipIdentificationCounter.incrementAndGet() and 0xFFFF).toInt()
         val buffer = ByteBuffer.allocate(ipTotalLength)
 
+        val srcIpBytes = ipStringToBytes(srcIp)
+        val dstIpBytes = ipStringToBytes(dstIp)
+
         // Cabeçalho IPv4 (20 bytes)
         buffer.put(0x45.toByte())
         buffer.put(0x00.toByte())
@@ -338,8 +493,8 @@ class NatInternetGateway(
         buffer.put(64.toByte())
         buffer.put(17.toByte()) // Protocolo UDP
         buffer.putShort(0)
-        buffer.put(ipStringToBytes(srcIp))
-        buffer.put(ipStringToBytes(dstIp))
+        buffer.put(srcIpBytes)
+        buffer.put(dstIpBytes)
 
         // Cabeçalho UDP (8 bytes)
         buffer.putShort(srcPort.toShort())
@@ -352,6 +507,19 @@ class NatInternetGateway(
         val ipChecksum = computeIpv4HeaderChecksum(packet, 20)
         packet[10] = ((ipChecksum ushr 8) and 0xFF).toByte()
         packet[11] = (ipChecksum and 0xFF).toByte()
+
+        val rawUdpChecksum = computeTransportChecksum(
+            srcIp = srcIpBytes,
+            dstIp = dstIpBytes,
+            protocol = 17,
+            segment = packet,
+            segmentOffset = 20,
+            segmentLength = udpTotalLength,
+            checksumFieldRelativeOffset = 6
+        )
+        val udpChecksum = if (rawUdpChecksum == 0) 0xFFFF else rawUdpChecksum
+        packet[20 + 6] = ((udpChecksum ushr 8) and 0xFF).toByte()
+        packet[20 + 7] = (udpChecksum and 0xFF).toByte()
 
         return packet
     }
@@ -374,32 +542,34 @@ class NatInternetGateway(
         return sum.inv() and 0xFFFF
     }
 
-    private fun computeTcpChecksum(
+    private fun computeTransportChecksum(
         srcIp: ByteArray,
         dstIp: ByteArray,
-        tcpSegment: ByteArray,
-        tcpOffset: Int,
-        tcpLength: Int
+        protocol: Int,
+        segment: ByteArray,
+        segmentOffset: Int,
+        segmentLength: Int,
+        checksumFieldRelativeOffset: Int
     ): Int {
         var sum = 0
 
-        // Pseudo-header IPv4: srcIp(4) + dstIp(4) + zero(1) + protocol(1=6) + tcpLength(2)
+        // Pseudo-header IPv4: srcIp(4) + dstIp(4) + zero(1) + protocol(1) + segmentLength(2)
         for (i in 0 until 4 step 2) {
             sum += (((srcIp[i].toInt() and 0xFF) shl 8) or (srcIp[i + 1].toInt() and 0xFF))
             sum += (((dstIp[i].toInt() and 0xFF) shl 8) or (dstIp[i + 1].toInt() and 0xFF))
         }
-        sum += 6
-        sum += tcpLength
+        sum += protocol
+        sum += segmentLength
 
-        var i = tcpOffset
-        val end = tcpOffset + tcpLength
+        var i = segmentOffset
+        val end = segmentOffset + segmentLength
+        val checksumOffset = segmentOffset + checksumFieldRelativeOffset
         while (i + 1 < end) {
-            // Ignora campo de checksum TCP (offsets 16..17 do segmento)
-            if (i == tcpOffset + 16) {
+            if (i == checksumOffset) {
                 i += 2
                 continue
             }
-            val word = ((tcpSegment[i].toInt() and 0xFF) shl 8) or (tcpSegment[i + 1].toInt() and 0xFF)
+            val word = ((segment[i].toInt() and 0xFF) shl 8) or (segment[i + 1].toInt() and 0xFF)
             sum += word
             while ((sum ushr 16) != 0) {
                 sum = (sum and 0xFFFF) + (sum ushr 16)
@@ -408,11 +578,15 @@ class NatInternetGateway(
         }
 
         if (i < end) {
-            val lastByte = (tcpSegment[i].toInt() and 0xFF) shl 8
+            val lastByte = (segment[i].toInt() and 0xFF) shl 8
             sum += lastByte
             while ((sum ushr 16) != 0) {
                 sum = (sum and 0xFFFF) + (sum ushr 16)
             }
+        }
+
+        while ((sum ushr 16) != 0) {
+            sum = (sum and 0xFFFF) + (sum ushr 16)
         }
 
         return sum.inv() and 0xFFFF
@@ -473,5 +647,22 @@ class NatInternetGateway(
         val b2 = packet[offset + 2].toInt() and 0xFF
         val b3 = packet[offset + 3].toInt() and 0xFF
         return "$b0.$b1.$b2.$b3"
+    }
+
+    companion object {
+        private const val IPV4_HEADER_SIZE = 20
+        private const val TCP_HEADER_SIZE = 20
+        internal const val MAX_TCP_PAYLOAD_BYTES =
+            NetworkConstants.VIRTUAL_MTU - IPV4_HEADER_SIZE - TCP_HEADER_SIZE
+
+        private const val UDP_TIMEOUT_MS = 3_000
+        private const val TCP_CONNECT_TIMEOUT_MS = 4_000
+        private const val TCP_READ_TIMEOUT_MS = 60_000
+
+        private const val FLAG_FIN = 0x01
+        private const val FLAG_SYN = 0x02
+        private const val FLAG_RST = 0x04
+        private const val FLAG_PSH = 0x08
+        private const val FLAG_ACK = 0x10
     }
 }
